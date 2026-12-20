@@ -93,10 +93,22 @@ async function seed(email: string) {
   });
   const programExercise = workout.exercises[0]!;
   const session = await db.session.create({
-    data: { userId: user.id, gymId: gym.id, finishedAt: new Date() },
+    data: {
+      userId: user.id,
+      gymId: gym.id,
+      startedAt: new Date('2026-01-11T12:00:00Z'),
+      finishedAt: new Date('2026-01-11T12:30:00Z'),
+    },
   });
   const set = await db.set.create({
-    data: { sessionId: session.id, exerciseId: cableRow.id, setNumber: 1, weight: 20, reps: 10 },
+    data: {
+      sessionId: session.id,
+      exerciseId: cableRow.id,
+      setNumber: 1,
+      weight: 20,
+      reps: 10,
+      completedAt: new Date('2026-01-11T12:10:00Z'),
+    },
   });
 
   // One valid call per write tool. Zod runs before the handler, so the
