@@ -166,6 +166,38 @@ describe('external AI over MCP workflow', () => {
     expect(await db.session.count({ where: { userId: user.id } })).toBe(2);
   });
 
+  it('preserves stored workout metadata when the MCP tool corrects only the number of reps', async () => {
+    const { user, gym } = await seedUser('partial-workout-edit');
+    const exercise = await seedExercise(user.id, 'Press');
+    const startedAt = new Date('2026-09-05T04:00:00Z');
+    const finishedAt = new Date('2026-09-05T04:45:00Z');
+    const completedAt = new Date('2026-09-05T04:15:00Z');
+    const session = await db.session.create({
+      data: { userId: user.id, gymId: gym.id, startedAt, finishedAt, notes: 'Session note' },
+    });
+    const set = await db.set.create({
+      data: {
+        sessionId: session.id, exerciseId: exercise.id, setNumber: 1, weight: 75,
+        reps: 8, rir: 2.5, notes: 'Set note', isWarmup: true, isDropSet: true, completedAt,
+      },
+    });
+
+    await importOrUpdateWorkoutData(user.id, 'token-owner', {
+      operationId: 'update-reps-only-001', sessionId: session.id, sets: [{ id: set.id, reps: 9 }],
+    });
+    expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(session);
+    expect(await db.set.findUniqueOrThrow({ where: { id: set.id } })).toEqual({ ...set, reps: 9 });
+
+    await importOrUpdateWorkoutData(user.id, 'token-owner', {
+      operationId: 'explicit-clears-001', sessionId: session.id, notes: null,
+      sets: [{ id: set.id, rir: null, isWarmup: false, isDropSet: false, notes: null }],
+    });
+    expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual({ ...session, notes: null });
+    expect(await db.set.findUniqueOrThrow({ where: { id: set.id } })).toEqual({
+      ...set, reps: 9, rir: null, isWarmup: false, isDropSet: false, notes: null,
+    });
+  });
+
   it('rejects an existing-session gym mismatch and explicit wrong-gym equipment', async () => {
     const owner = await seedUser('session-scope');
     const otherGym = await db.gym.create({ data: { userId: owner.user.id, name: 'Other owned gym' } });

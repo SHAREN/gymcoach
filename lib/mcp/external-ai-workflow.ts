@@ -70,15 +70,15 @@ export const exerciseEquipmentBindingSchema = z
 const workoutSetSchema = z
   .object({
     id: databaseIdSchema.optional(),
-    exerciseId: databaseIdSchema,
+    exerciseId: databaseIdSchema.optional().describe('Required for a new set; omitted on edits to keep the current exercise.'),
     gymEquipmentId: databaseIdSchema.nullable().optional(),
-    setNumber: z.number().int().min(1).max(50),
-    weight: z.number().min(0).max(5000),
-    reps: z.number().int().min(1).max(1000),
+    setNumber: z.number().int().min(1).max(50).optional().describe('Required for a new set.'),
+    weight: z.number().min(0).max(5000).optional().describe('Required for a new set.'),
+    reps: z.number().int().min(1).max(1000).optional().describe('Required for a new set.'),
     rir: z.number().min(0).max(10).multipleOf(0.5).nullable().optional(),
     notes: z.string().trim().max(500).nullable().optional(),
-    isWarmup: z.boolean().default(false),
-    isDropSet: z.boolean().default(false),
+    isWarmup: z.boolean().optional(),
+    isDropSet: z.boolean().optional(),
     completedAt: z.string().datetime({ offset: true }).optional(),
   })
   .strict();
@@ -88,7 +88,7 @@ export const workoutImportWriteSchema = z
     operationId: operationIdSchema,
     sessionId: databaseIdSchema.optional(),
     gymId: gymIdSchema.nullable().optional(),
-    startedAt: z.string().datetime({ offset: true }),
+    startedAt: z.string().datetime({ offset: true }).optional().describe('Required for a new session; omitted on edits to keep the start.'),
     finishedAt: z.string().datetime({ offset: true }).nullable().optional(),
     notes: z.string().trim().max(2000).nullable().optional(),
     sets: z.array(workoutSetSchema).min(1).max(200),
@@ -328,6 +328,7 @@ async function snapshotForImportedSet(
   sessionGymId: string | null,
   exerciseId: string,
   requestedEquipmentId: string | null,
+  requireCompatible = true,
 ) {
   if (!requestedEquipmentId) return emptySetEquipmentSnapshot();
   const valid = await tx.gymEquipment.findFirst({
@@ -339,9 +340,13 @@ async function snapshotForImportedSet(
     },
     select: { id: true, equipmentType: true, exerciseLinks: { where: { exerciseId }, select: { exercise: { select: { equipmentType: true } } } } },
   });
-  if (!valid) throw new Error('Equipment must belong to the session gym and be linked to the exercise.');
+  if (!valid) {
+    if (!requireCompatible) return emptySetEquipmentSnapshot();
+    throw new Error('Equipment must belong to the session gym and be linked to the exercise.');
+  }
   const exerciseType = valid.exerciseLinks[0]?.exercise.equipmentType;
   if (exerciseType && exerciseType !== 'OTHER' && valid.equipmentType !== 'OTHER' && exerciseType !== valid.equipmentType) {
+    if (!requireCompatible) return emptySetEquipmentSnapshot();
     throw new Error('Exercise and equipment types are incompatible.');
   }
   return resolveSetEquipmentSnapshot(tx, { userId, sessionGymId, exerciseId, gymEquipmentId: requestedEquipmentId });
@@ -353,17 +358,26 @@ export async function importOrUpdateWorkoutData(
   rawInput: z.input<typeof workoutImportWriteSchema>,
 ) {
   const input = workoutImportWriteSchema.parse(rawInput);
-  const payloadHash = createHash('sha256').update(JSON.stringify(input)).digest('hex');
+  const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+  // v2 distinguishes omitted flags (keep) from false (change). Retain replay
+  // compatibility with journals written before updates had patch semantics.
+  const payloadHash = `v2:${hash(input)}`;
+  const legacyHash = () => hash({
+    ...input,
+    sets: input.sets.map(({ isWarmup, isDropSet, completedAt, ...set }) => ({
+      ...set, isWarmup: isWarmup ?? false, isDropSet: isDropSet ?? false, completedAt,
+    })),
+  });
+  const matches = (stored: string) =>
+    stored === payloadHash || (!stored.startsWith('v2:') && stored === legacyHash());
   const journalKey = `mcp:${input.operationId}`;
   const prior = await db.mcpMutation.findUnique({ where: { userId_operationId: { userId, operationId: journalKey } } });
   if (prior) {
-    if (prior.payloadHash !== payloadHash) throw new Error('This operationId was already used with a different payload.');
+    if (!matches(prior.payloadHash)) throw new Error('This operationId was already used with a different payload.');
     return { ...(prior.result as Record<string, unknown>), idempotentReplay: true };
   }
 
-  const startedAt = new Date(input.startedAt);
-  const finishedAt = input.finishedAt === undefined ? startedAt : input.finishedAt ? new Date(input.finishedAt) : null;
-  if (finishedAt && finishedAt < startedAt) throw new Error('finishedAt must not be earlier than startedAt.');
+  if (!input.sessionId && !input.startedAt) throw new Error('startedAt is required for a new session.');
 
   return db.$transaction(async (tx) => {
     // Serialize the same user/operation pair so concurrent retries cannot both
@@ -372,7 +386,7 @@ export async function importOrUpdateWorkoutData(
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${`${userId}:${journalKey}`}))`;
     const existingJournal = await tx.mcpMutation.findUnique({ where: { userId_operationId: { userId, operationId: journalKey } } });
     if (existingJournal) {
-      if (existingJournal.payloadHash !== payloadHash) throw new Error('This operationId was already used with a different payload.');
+      if (!matches(existingJournal.payloadHash)) throw new Error('This operationId was already used with a different payload.');
       return { ...(existingJournal.result as Record<string, unknown>), idempotentReplay: true };
     }
 
@@ -381,9 +395,11 @@ export async function importOrUpdateWorkoutData(
       const owned = await tx.gym.findFirst({ where: { id: gymId, userId }, select: { id: true } });
       if (!owned) throw new Error('Gym not found.');
     }
-    const exerciseIds = [...new Set(input.sets.map((set) => set.exerciseId))];
-    const exercises = await tx.exercise.findMany({ where: { userId, id: { in: exerciseIds } }, select: { id: true } });
-    if (exercises.length !== exerciseIds.length) throw new Error('One or more exercise IDs do not belong to the trainee.');
+    const exerciseIds = [...new Set(input.sets.flatMap((set) => set.exerciseId ? [set.exerciseId] : []))];
+    if (exerciseIds.length) {
+      const exercises = await tx.exercise.findMany({ where: { userId, id: { in: exerciseIds } }, select: { id: true } });
+      if (exercises.length !== exerciseIds.length) throw new Error('One or more exercise IDs do not belong to the trainee.');
+    }
 
     const existingSession = input.sessionId ? await tx.session.findFirst({ where: { id: input.sessionId, userId } }) : null;
     if (input.sessionId && !existingSession) throw new Error('Session not found.');
@@ -391,9 +407,21 @@ export async function importOrUpdateWorkoutData(
       if (input.gymId !== undefined && existingSession.gymId !== gymId) throw new Error('Existing session gym does not match the requested gym scope.');
       gymId = existingSession.gymId;
     }
+    const startedAt = input.startedAt ? new Date(input.startedAt) : existingSession!.startedAt;
+    const finishedAt = input.finishedAt === undefined
+      ? (existingSession ? existingSession.finishedAt : startedAt)
+      : input.finishedAt ? new Date(input.finishedAt) : null;
+    if (finishedAt && finishedAt < startedAt) throw new Error('finishedAt must not be earlier than startedAt.');
 
     const session = existingSession
-      ? await tx.session.update({ where: { id: existingSession.id }, data: { startedAt, finishedAt, notes: input.notes } })
+      ? await tx.session.update({
+          where: { id: existingSession.id },
+          data: {
+            startedAt: input.startedAt === undefined ? undefined : startedAt,
+            finishedAt: input.finishedAt === undefined ? undefined : finishedAt,
+            notes: input.notes,
+          },
+        })
       : await tx.session.create({ data: { userId, gymId, startedAt, finishedAt, notes: input.notes ?? null } });
 
     const setIds: string[] = [];
@@ -403,18 +431,15 @@ export async function importOrUpdateWorkoutData(
         const anywhere = await tx.set.findUnique({ where: { id: set.id }, select: { id: true } });
         if (anywhere) throw new Error('Set ID belongs to another session.');
       }
+      const exerciseId = set.exerciseId ?? existingSet?.exerciseId;
+      if (!exerciseId) throw new Error('exerciseId is required for a new set.');
+      const completedAt = set.completedAt ? new Date(set.completedAt) : existingSet ? undefined : finishedAt ?? startedAt;
 
       let equipment;
-      if (set.gymEquipmentId !== undefined) {
-        equipment = await snapshotForImportedSet(tx, userId, session.gymId, set.exerciseId, set.gymEquipmentId);
-      } else if (existingSet?.gymEquipmentId) {
-        try {
-          equipment = await snapshotForImportedSet(tx, userId, session.gymId, set.exerciseId, existingSet.gymEquipmentId);
-        } catch {
-          equipment = emptySetEquipmentSnapshot();
-        }
-      } else {
-        equipment = emptySetEquipmentSnapshot();
+      const explicitEquipment = set.gymEquipmentId !== undefined;
+      if (explicitEquipment || !existingSet || existingSet.exerciseId !== exerciseId) {
+        const equipmentId = set.gymEquipmentId === undefined ? existingSet?.gymEquipmentId ?? null : set.gymEquipmentId;
+        equipment = await snapshotForImportedSet(tx, userId, session.gymId, exerciseId, equipmentId, explicitEquipment);
       }
 
       const data = {
@@ -422,16 +447,27 @@ export async function importOrUpdateWorkoutData(
         setNumber: set.setNumber,
         weight: set.weight,
         reps: set.reps,
-        rir: set.rir ?? null,
-        notes: set.notes ?? null,
-        isWarmup: set.isWarmup,
-        isDropSet: set.isDropSet,
-        completedAt: set.completedAt ? new Date(set.completedAt) : finishedAt ?? startedAt,
+        rir: set.rir === undefined && !existingSet ? null : set.rir,
+        notes: set.notes === undefined && !existingSet ? null : set.notes,
+        isWarmup: set.isWarmup === undefined && !existingSet ? false : set.isWarmup,
+        isDropSet: set.isDropSet === undefined && !existingSet ? false : set.isDropSet,
+        completedAt,
         ...equipment,
       } satisfies Prisma.SetUncheckedUpdateInput;
-      const saved = existingSet
-        ? await tx.set.update({ where: { id: existingSet.id }, data })
-        : await tx.set.create({ data: { ...(set.id ? { id: set.id } : {}), sessionId: session.id, ...data } as Prisma.SetUncheckedCreateInput });
+      if (existingSet) {
+        const saved = await tx.set.update({ where: { id: existingSet.id }, data });
+        setIds.push(saved.id);
+        continue;
+      }
+      if (set.setNumber === undefined || set.weight === undefined || set.reps === undefined) {
+        throw new Error('setNumber, weight and reps are required for a new set.');
+      }
+      const saved = await tx.set.create({
+        data: {
+          ...data, id: set.id, sessionId: session.id, exerciseId,
+          setNumber: set.setNumber, weight: set.weight, reps: set.reps,
+        },
+      });
       setIds.push(saved.id);
     }
 
@@ -483,7 +519,7 @@ export function registerExternalAiWorkflowTools(server: McpServer, options: { pr
 
   server.registerTool('import_or_update_workout', {
     title: 'Import or update resolved workout data',
-    description: 'Persists already-resolved canonical workout data. operationId makes retries idempotent; ownership, gym scope and equipment compatibility are revalidated before commit.',
+    description: 'Creates resolved workouts or edits existing ones. For edits, omitted fields are kept and explicit null clears nullable fields; include sessionId and the set id to edit an existing set. New sessions require startedAt; new sets require exerciseId, setNumber, weight and reps. operationId makes retries idempotent; ownership, gym scope and equipment compatibility are revalidated before commit.',
     inputSchema: z.object({ confirmed: confirmedWorkflowWrite, operation: workoutImportWriteSchema }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   }, async ({ operation }) => { requireWorkflowWrite(principal); return mcpResult(await importOrUpdateWorkoutData(principal.userId, principal.tokenId, operation)); });
