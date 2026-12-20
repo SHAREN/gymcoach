@@ -1,7 +1,8 @@
 'use client';
 
 import { useId, useMemo, useRef, useState } from 'react';
-import { Plus, Replace, Search, Star, Trash2 } from 'lucide-react';
+import { Link2, Pencil, Plus, Replace, Search, Star, Trash2 } from 'lucide-react';
+import { ProgramExerciseFormDialog } from '@/components/programs/program-exercise-form-dialog';
 import { useLocale, useTranslations } from 'next-intl';
 import { toast } from 'sonner';
 import type { Exercise, ProgramExercise } from '@/lib/prisma-client';
@@ -21,7 +22,7 @@ export type SessionCatalogExercise = Pick<
   Exercise,
   'id' | 'name' | 'muscleGroup' | 'category' | 'usesBodyweight' | 'defaultRestSec' | 'isFavorite'
 >;
-type View = 'actions' | 'replace' | 'add' | 'removeConfirm';
+type View = 'actions' | 'replace' | 'add' | 'removeConfirm' | 'superset';
 
 interface Props {
   open: boolean;
@@ -109,6 +110,8 @@ export function SessionExerciseMenu({
   onChanged,
 }: Props) {
   const t = useTranslations('session.exerciseMenu');
+  const actionT = useTranslations('session.exerciseActions');
+  const [editTargetsOpen, setEditTargetsOpen] = useState(false);
   const exerciseName = useExerciseName();
   const locale = useLocale();
   const [view, setView] = useState<View>('actions');
@@ -254,6 +257,29 @@ export function SessionExerciseMenu({
     }
   }
 
+  async function mutateSuperset(input: { action: 'dissolve' } | { action: 'link'; neighborId: string }) {
+    if (inFlight.current) return;
+    inFlight.current = true;
+    setBusy(true);
+    try {
+      const response = await fetch(rowUrl + '/superset', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(input),
+      });
+      if (!response.ok) throw new Error('Superset update failed.');
+      toast.success(actionT(input.action === 'dissolve' ? 'supersetDissolved' : 'supersetLinked'));
+      onOpenChange(false);
+      setView('actions');
+      onChanged();
+    } catch {
+      toast.error(actionT('saveError'));
+    } finally {
+      inFlight.current = false;
+      setBusy(false);
+    }
+  }
+
   async function removeExercise() {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -278,6 +304,7 @@ export function SessionExerciseMenu({
   }
 
   return (
+    <>
     <Dialog open={open} onOpenChange={close}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogTitle>
@@ -287,7 +314,7 @@ export function SessionExerciseMenu({
               ? t('replace')
               : view === 'add'
                 ? t('addExercises')
-                : t('remove')}
+                : view === 'superset' ? actionT('superset') : t('remove')}
         </DialogTitle>
         <DialogDescription>
           {freestyleSessionId
@@ -298,11 +325,25 @@ export function SessionExerciseMenu({
                 ? t('replaceDescription')
                 : view === 'add'
                   ? t('addDescription')
-                  : t('removeDescription')}
+                  : view === 'superset' ? actionT('supersetDescription') : t('removeDescription')}
         </DialogDescription>
 
         {view === 'actions' && (
           <div className="flex flex-col gap-2">
+            {!freestyleSessionId && (
+              <>
+                <Button type="button" className="min-h-tap justify-start" variant="outline"
+                  onClick={() => { onOpenChange(false); setEditTargetsOpen(true); }}>
+                  <Pencil className="mr-2 size-4" aria-hidden />
+                  {actionT('edit')}
+                </Button>
+                <Button type="button" className="min-h-tap justify-start" variant="outline"
+                  onClick={() => openView('superset')} disabled={!previous && !next}>
+                  <Link2 className="mr-2 size-4" aria-hidden />
+                  {actionT('superset')}
+                </Button>
+              </>
+            )}
             <Button
               type="button"
               variant="outline"
@@ -337,6 +378,24 @@ export function SessionExerciseMenu({
                 {t('removeLastBlocked')}
               </p>
             )}
+          </div>
+        )}
+
+        {view === 'superset' && !freestyleSessionId && (
+          <div className="space-y-2">
+            {programExercise.supersetGroup != null && (
+              <Button type="button" variant="outline" disabled={busy}
+                onClick={() => void mutateSuperset({ action: 'dissolve' })}>
+                {actionT('dissolve')}
+              </Button>
+            )}
+            {[previous, next].filter((item) => item != null).map((neighbor) => (
+              <Button key={neighbor.id} type="button" variant="outline" disabled={busy ||
+                (programExercise.supersetGroup != null && neighbor.supersetGroup === programExercise.supersetGroup)}
+                onClick={() => void mutateSuperset({ action: 'link', neighborId: neighbor.id })}>
+                {actionT('linkWith', { name: exerciseName(neighbor.exercise.name) })}
+              </Button>
+            ))}
           </div>
         )}
 
@@ -461,5 +520,15 @@ export function SessionExerciseMenu({
         ) : null}
       </DialogContent>
     </Dialog>
+    {!freestyleSessionId && editTargetsOpen && (
+      <ProgramExerciseFormDialog
+        open={editTargetsOpen}
+        onOpenChange={setEditTargetsOpen}
+        mode="edit"
+        programExercise={programExercise}
+        catalog={[programExercise.exercise]}
+      />
+    )}
+    </>
   );
 }

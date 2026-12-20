@@ -14,6 +14,7 @@ import {
   type ReadinessSignal,
 } from '@/lib/progression';
 import { formatWeight } from '@/lib/units';
+import { meaningfulProgramNote } from '@/lib/program-notes';
 import { formatCardioSet, type DistanceUnit } from '@/lib/cardio';
 import { useDistanceUnit } from '@/components/shared/distance-unit-provider';
 import { formatEffort } from '@/lib/effort';
@@ -106,6 +107,7 @@ export function ExerciseCard({
       })
     : null;
 
+  const programNote = meaningfulProgramNote(programExercise.notes);
   const repsLabel =
     programExercise.targetRepsMin === programExercise.targetRepsMax
       ? `${programExercise.targetRepsMin}`
@@ -329,7 +331,7 @@ export function ExerciseCard({
           </div>
         )}
 
-        {programExercise.notes && (
+        {programNote && (
           <div>
             <Button
               variant="ghost"
@@ -345,8 +347,8 @@ export function ExerciseCard({
                 {/* The exercise's own notes are the always-visible cue under the
                     header; this block holds only the program-specific note so
                     the same text is never shown twice. */}
-                {programExercise.notes && (
-                  <p className="whitespace-pre-line">{programExercise.notes}</p>
+                {programNote && (
+                  <p className="whitespace-pre-line">{programNote}</p>
                 )}
               </div>
             )}

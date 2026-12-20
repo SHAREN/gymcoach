@@ -551,7 +551,7 @@ describe('readers of a freestyle session (issue #388)', () => {
     const { user, session } = await loggedFreestyle('free-backup@test.dev');
     actAs(user.id);
     const dump = await (await getBackup()).json();
-    expect(dump.version).toBe(18);
+    expect(dump.version).toBe(19);
     expect(dump.sessions).toHaveLength(1);
     expect(dump.sessions[0]).toMatchObject({
       programName: null,
@@ -635,4 +635,42 @@ describe('readers of a freestyle session (issue #388)', () => {
     expect(await db.sessionExercise.count({ where: { sessionId: session.id } })).toBe(2);
     expect(await db.set.count({ where: { sessionId: session.id } })).toBe(1);
   });
+});
+
+it('preserves planned legacy membership and absent targets through v20 backup and restore', async () => {
+  const { user, bench, curl } = await seedUser('legacy-membership-source@test.dev');
+  const program = await db.program.create({ data: { userId: user.id, name: 'Legacy fixture', phase: 'Base' } });
+  const workout = await db.workout.create({ data: { programId: program.id, name: 'Planned fixture', order: 1 } });
+  const session = await db.session.create({
+    data: { userId: user.id, programId: program.id, workoutId: workout.id, finishedAt: new Date(), freestyle: false },
+  });
+  const absent = { targetSets: null, targetRepsMin: null, targetRepsMax: null, targetRIR: null, restSec: null };
+  await db.sessionExercise.createMany({ data: [
+    { sessionId: session.id, exerciseId: bench.id, order: 1, ...absent },
+    { sessionId: session.id, exerciseId: curl.id, order: 2, ...targets, targetRepsMax: null, targetRIR: 0 },
+  ] });
+  await db.set.create({
+    data: { sessionId: session.id, exerciseId: bench.id, setNumber: 1, weight: 25, reps: 8, rir: 0.5, notes: 'fixture note' },
+  });
+  actAs(user.id);
+  const dump = await (await getBackup()).json();
+  expect(dump.version).toBe(20);
+  expect(dump.sessions[0].exercises[0]).toMatchObject({ exerciseName: 'Bench', ...absent });
+  const target = await db.user.create({ data: { email: 'legacy-membership-target@test.dev', passwordHash: 'x' } });
+  actAs(target.id);
+  const res = await postBackup(jsonReq('POST', { payload: dump, confirmReplace: true }));
+  expect(res.status).toBe(200);
+  const restored = await db.session.findFirstOrThrow({
+    where: { userId: target.id },
+    include: { exercises: { orderBy: { order: 'asc' }, include: { exercise: true } }, sets: true },
+  });
+  expect(restored.workoutId).not.toBeNull();
+  expect(restored.freestyle).toBe(false);
+  expect(restored.exercises).toMatchObject([
+    { order: 1, exercise: { name: 'Bench' }, ...absent },
+    { order: 2, exercise: { name: 'Curl' }, ...targets, targetRepsMax: null, targetRIR: 0 },
+  ]);
+  expect(restored.sets).toMatchObject([{ rir: 0.5, notes: 'fixture note' }]);
+  const reExport = await (await getBackup()).json();
+  expect(reExport.sessions[0].exercises).toEqual(dump.sessions[0].exercises);
 });

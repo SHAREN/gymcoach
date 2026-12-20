@@ -60,19 +60,20 @@ test('a lifter can fill the set form from free text via Parse with AI', async ({
   const { sessionId } = await seedStrengthWorkout(page);
 
   await page.goto(`/session/${sessionId}`);
-  await page.getByText('More set options', { exact: true }).click();
-  await expect(page.getByLabel(/describe the set/i)).toBeVisible();
+  const logger = page.getByTestId('full-set-input');
+  await expect(logger).toBeVisible();
+  await expect(logger.getByLabel(/describe the set/i)).toBeVisible();
 
   // Type free text and parse it with AI.
-  await page.getByLabel(/describe the set/i).fill('100 kg for 8, 2 in the tank');
-  await page.getByRole('button', { name: /parse with ai/i }).click();
+  await logger.getByLabel(/describe the set/i).fill('100 kg for 8, 2 in the tank');
+  await logger.getByRole('button', { name: /parse with ai/i }).click();
 
   // The form fills from the canned demo parse: load 100, reps 8. The set picker renders
   // these values as picker buttons rather than number inputs.
-  await expect(page.getByRole('button', { name: 'Load (kg)', exact: true })).toHaveText('100', {
+  await expect(logger.getByRole('spinbutton', { name: 'Load (kg)', exact: true })).toHaveValue('100', {
     timeout: 15_000,
   });
-  await expect(page.getByRole('button', { name: 'Reps', exact: true })).toHaveText('8');
+  await expect(logger.getByRole('spinbutton', { name: 'Reps', exact: true })).toHaveValue('8');
 
   // Nothing is logged until the lifter confirms; now confirm.
   await page.getByRole('button', { name: /log the set/i }).click();

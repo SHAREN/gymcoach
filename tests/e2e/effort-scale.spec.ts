@@ -85,10 +85,7 @@ test('RPE setting: enter RPE 8, see RPE, store RIR 2', async ({ page }) => {
   const effort = page.getByRole('combobox', { name: 'Set 1 perceived exertion' });
   await expect(effort).toHaveText('9');
   await expect(page.getByTestId('effort-chips').getByRole('button')).toHaveText([
-    '7',
-    '8',
-    '9',
-    '10',
+    '5', '5.5', '6', '6.5', '7', '7.5', '8', '8.5', '9', '9.5', '10',
   ]);
 
   // Enter RPE 8 and confirm the set.

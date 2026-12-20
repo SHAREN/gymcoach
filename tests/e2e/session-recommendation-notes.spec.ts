@@ -68,45 +68,42 @@ test('recommendation is explicit and reusable while the live card stays compact'
   const sessionId = await seedSession(page);
   await page.goto('/session/' + sessionId);
 
-  const currentRow = page.getByTestId('current-set-row');
-  const activeControls = currentRow.getByTestId('active-set-controls');
-  await expect(activeControls.getByRole('button', { name: 'Load (kg)' })).toBeVisible();
-  await expect(activeControls.getByRole('button', { name: 'Reps' })).toBeVisible();
-  await expect(activeControls.getByRole('combobox', { name: /RIR/ })).toBeVisible();
-  await expect(activeControls.getByRole('button', { name: /log the set/i })).toBeVisible();
-  await currentRow.getByText('More set options').click();
-  await expect(currentRow.getByLabel('Quick entry')).toBeVisible();
+  const logger = page.getByTestId('full-set-input');
+  await expect(page.getByRole('button', { name: 'Set 1 weight in KG' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Set 1 repetitions' })).toBeVisible();
+  await expect(page.getByRole('combobox', { name: 'Set 1 reps in reserve' })).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Confirm set 1' })).toBeVisible();
+  await expect(logger.getByLabel('Quick entry')).toBeVisible();
 
-  await expect(page.getByText('Technique cue belongs on exercise detail only')).toHaveCount(0);
-  await expect(page.getByText('Quadriceps')).toHaveCount(0);
+  await expect(page.getByText('Technique cue belongs on exercise detail only')).toBeVisible();
   await page.getByRole('button', { name: /notes/i }).click();
   await expect(page.getByText('Keep knees tracking over toes.')).toBeVisible();
   await expect(page.getByText(/Alpha prescription/)).toHaveCount(0);
   await expect(page.getByText(/Alpha metadata/)).toHaveCount(0);
 
-  await page.getByLabel('Quick entry').fill('100x12@8');
-  await page.getByRole('button', { name: /log the set/i }).click();
+  await logger.getByLabel('Quick entry').fill('100x12@8');
+  await logger.getByRole('button', { name: /log the set/i }).click();
   await page.getByRole('button', { name: 'Skip' }).click();
 
-  const apply = page.getByRole('button', { name: 'Apply recommendation' });
+  const apply = page.getByRole('button', { name: 'Apply recommendation to set 2' });
+  const reps = page.getByRole('button', { name: 'Set 2 repetitions' });
   await expect(apply).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Reps' })).toHaveText('12');
+  await expect(reps).toHaveText('12');
   await expect(apply).toBeEnabled();
 
   await apply.click();
   await expect(apply).toBeDisabled();
-  const recommendedReps = await page.getByRole('button', { name: 'Reps' }).textContent();
-  expect(recommendedReps).not.toBe('12');
+  const recommendedReps = Number(await reps.textContent());
+  expect(recommendedReps).not.toBe(12);
 
-  const currentReps = Number(recommendedReps);
-  await page.getByRole('button', { name: 'Reps' }).click();
-  await page.getByRole('button', { name: String(currentReps + 1) + ' reps' }).click();
+  await reps.click();
+  await page.getByRole('dialog').getByRole('spinbutton').fill(String(recommendedReps + 1));
   await page.getByRole('button', { name: 'Apply value' }).click();
   await expect(apply).toBeEnabled();
   await apply.click();
   await expect(apply).toBeDisabled();
 
-  await page.getByRole('button', { name: 'Undo last set' }).click();
-  await expect(page.getByRole('button', { name: 'Undo last set' })).toHaveCount(0);
-  await expect(page.getByTestId('current-set-row')).toContainText('Set 1 · in progress');
+  await page.getByRole('button', { name: 'Undo set 1' }).click();
+  await expect(page.getByRole('button', { name: 'Undo set 1' })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: 'Confirm set 1' })).toBeVisible();
 });

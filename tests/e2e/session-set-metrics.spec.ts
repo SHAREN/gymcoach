@@ -55,12 +55,14 @@ test('set metrics switch between 1RM and 10RM while volume stays selectable', as
 
   const sessionId = await seedSession(page);
   await page.goto('/session/' + sessionId);
-  await page.getByText('More set options', { exact: true }).click();
-
-  await page.getByLabel('Quick entry').fill('100x10');
+  for (const [label, value] of [['Set 1 weight in KG', '100'], ['Set 1 repetitions', '10']] as const) {
+    await page.getByRole('button', { name: label }).click();
+    await page.getByRole('dialog').getByRole('spinbutton').fill(value);
+    await page.getByRole('button', { name: 'Apply value' }).click();
+  }
   await expect(page.getByTestId('active-set-metric-1RM')).toContainText('133.3');
 
-  await page.getByRole('button', { name: 'Choose set metrics' }).click();
+  await page.getByRole('button', { name: 'Choose calculated columns' }).click();
   await page.getByRole('menuitemcheckbox', { name: 'Volume' }).click();
   await expect(page.getByTestId('active-set-metric-VOLUME')).toContainText('1000');
 
@@ -70,5 +72,6 @@ test('set metrics switch between 1RM and 10RM while volume stays selectable', as
   await expect(page.getByTestId('active-set-metric-VOLUME')).toContainText('1000');
 
   await page.reload();
-  await expect(page.getByTestId('set-metric-selection')).toContainText('10RM + Vol.');
+  await expect(page.getByTestId('set-metric-header-10RM')).toBeVisible();
+  await expect(page.getByTestId('set-metric-header-VOLUME')).toBeVisible();
 });

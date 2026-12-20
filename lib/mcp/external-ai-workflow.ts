@@ -544,10 +544,17 @@ export async function executeWorkoutEditTool(
       authorizeScope();
       consumeMcpDryRunQuota(principal.tokenId);
     } catch (error) {
-      await recordRefusedMcpDryRun(audit, error);
+      await recordRefusedMcpDryRun({ ...audit, args: { ...operation, dryRun: true } }, error);
       throw error;
     }
-    return runMcpDryRun(write, token, { long: true });
+    const preview = await runMcpDryRun(write, token, { long: true });
+    return {
+      dryRun: true,
+      saved: false,
+      tool: editTool,
+      ...preview,
+      next: 'Nothing was saved. Show the changes and confirm the same operation with this previewToken only after the trainee agrees.',
+    };
   }
   return runAuditedMcpWrite({
     ...audit,

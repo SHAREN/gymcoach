@@ -137,7 +137,7 @@ test('history: log a past workout, enter a set, then correct its weight and date
   await page.getByRole('button', { name: 'Done' }).click();
   await page.waitForURL((url) => url.pathname === `/history/${sessionId}`);
   await expect(page.getByRole('heading', { name: 'E2E Backfill Press' })).toBeVisible();
-  await expect(page.getByRole('cell', { name: '85 kg' })).toBeVisible();
+  await expect(page.getByRole('spinbutton', { name: 'Edit set 1 weight in KG' })).toHaveValue('85');
   await expect(page.getByText('45 min')).toBeVisible();
   await expect(page.getByRole('link', { name: 'Edit', exact: true })).toBeVisible();
 });

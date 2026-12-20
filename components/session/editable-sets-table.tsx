@@ -56,6 +56,7 @@ export function setTypeOf(set: { isWarmup: boolean; isDropSet: boolean }): SetTy
 }
 
 interface Props {
+  returnRecommendation?: import('@/lib/return-to-training').ReturnRecommendation | null;
   programExercise: ProgramExercise & { exercise: Exercise };
   sets: PendingSet[];
   lastPerformance: SerializedLastPerformance | undefined;
@@ -206,8 +207,14 @@ function initialDraft(
   readiness: ReadinessSignal | null,
   deloadActive: boolean,
   loadConstraints: GymLoadConstraints | null,
+  returnRecommendation?: Props['returnRecommendation'],
+  selectedEquipmentId?: string | null,
 ): DraftSet {
-  const workingSets = sets.filter((set) => !set.isWarmup);
+  const workingSets = sets.filter((set) => !set.isWarmup && (selectedEquipmentId === undefined || (set.gymEquipmentId ?? null) === selectedEquipmentId));
+  if (workingSets.length === 0 && returnRecommendation &&
+      returnRecommendation.mode !== 'normal' && returnRecommendation.suggestedWeight != null) {
+    return { weight: returnRecommendation.suggestedWeight, reps: pe.targetRepsMin, rir: pe.targetRIR };
+  }
   const previousRow = lastPerformance?.sets[workingSets.length];
   if (previousRow) {
     return { weight: previousRow.weight, reps: previousRow.reps, rir: previousRow.rir };
@@ -247,6 +254,7 @@ export function EditableSetsTable({
   programExercise,
   sets,
   lastPerformance,
+  returnRecommendation,
   readiness,
   deloadActive,
   unit,
@@ -274,7 +282,7 @@ export function EditableSetsTable({
   const effortScale = useEffortScale();
   const [metrics, setMetrics] = useState<SetTableMetric[]>(['1RM']);
   const [draft, setDraft] = useState<DraftSet>(() =>
-    initialDraft(programExercise, sets, lastPerformance, readiness, deloadActive, loadConstraints),
+    initialDraft(programExercise, sets, lastPerformance, readiness, deloadActive, loadConstraints, returnRecommendation, selectedEquipmentId),
   );
   const [submitting, setSubmitting] = useState(false);
   const [editingSet, setEditingSet] = useState<{ set: PendingSet; draft: DraftSet } | null>(null);
@@ -297,14 +305,14 @@ export function EditableSetsTable({
   // unconfirmed draft is parked per program row when they leave and restored
   // when they come back, as long as no set was logged there in between.
   const parkedDrafts = useRef(new Map<string, { draft: DraftSet; setCount: number }>());
-  const shownRow = useRef({ id: programExercise.id, setCount: workingSets.length });
+  const draftKey = JSON.stringify([programExercise.id, programExercise.exerciseId, selectedEquipmentId]);
+  const shownRow = useRef({ id: draftKey, setCount: workingSets.length });
   // What the draft and the selected equipment were last seeded from. The
   // state initializers above seed the first render, so the effect below has
   // nothing to do on mount: it used to set the same draft again there, as a
   // new object, and render the whole table a second time (issue #593).
   const seedKey = JSON.stringify([
-    programExercise.id,
-    programExercise.exerciseId,
+    draftKey,
     workingSets.length,
   ]);
   const seededFrom = useRef(seedKey);
@@ -363,16 +371,16 @@ export function EditableSetsTable({
     if (seededFrom.current === seedKey) return;
     seededFrom.current = seedKey;
     const previous = shownRow.current;
-    if (previous.id !== programExercise.id) {
+    if (previous.id !== draftKey) {
       parkedDrafts.current.set(previous.id, { draft, setCount: previous.setCount });
     }
-    shownRow.current = { id: programExercise.id, setCount: workingSets.length };
-    const parked = parkedDrafts.current.get(programExercise.id);
-    if (parked && previous.id !== programExercise.id && parked.setCount === workingSets.length) {
-      parkedDrafts.current.delete(programExercise.id);
+    shownRow.current = { id: draftKey, setCount: workingSets.length };
+    const parked = parkedDrafts.current.get(draftKey);
+    if (parked && previous.id !== draftKey && parked.setCount === workingSets.length) {
+      parkedDrafts.current.delete(draftKey);
       setDraft(parked.draft);
     } else {
-      parkedDrafts.current.delete(programExercise.id);
+      parkedDrafts.current.delete(draftKey);
       setDraft(
         initialDraft(
           programExercise,
@@ -381,6 +389,8 @@ export function EditableSetsTable({
           readiness,
           deloadActive,
           loadConstraints,
+          returnRecommendation,
+          selectedEquipmentId,
         ),
       );
     }
@@ -392,7 +402,7 @@ export function EditableSetsTable({
     // exerciseId is part of the key because an in-session replace keeps the
     // program row id: the draft of the old exercise must not carry over.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [programExercise.id, programExercise.exerciseId, workingSets.length]);
+  }, [draftKey, workingSets.length]);
 
   useEffect(() => {
     if (gymEquipmentId && !equipmentOptions.some((equipment) => equipment.id === gymEquipmentId)) {

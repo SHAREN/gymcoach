@@ -178,7 +178,9 @@ test('previous workout and draft follow the selected machine instead of the newe
     '/history/' + seeded.machineASessionId,
   );
 
-  await page.getByLabel('Equipment').selectOption({ label: 'Press B' });
+  await expect(page.getByRole('button', { name: 'Set 1 weight in KG' })).toHaveText('70');
+  await page.getByTestId('full-set-input').getByLabel('Equipment').selectOption({ label: 'Press B' });
+  await expect(page.getByRole('button', { name: 'Set 1 weight in KG' })).toHaveText('110');
   await expect(previous.getByText('Equipment: Press B')).toBeVisible();
   await expect(previous.getByRole('cell', { name: '110 kg' })).toBeVisible();
   await expect(page.getByRole('link', { name: 'Full workout' })).toHaveAttribute(

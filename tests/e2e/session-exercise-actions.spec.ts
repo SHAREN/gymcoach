@@ -69,21 +69,21 @@ test('session actions edit targets and create or break a superset without leavin
   await page.goto(`/session/${sessionId}`);
   await expect(page.getByText(/Exercise 1\/2 · E2E Actions Bench/)).toBeVisible();
 
-  await page.getByRole('button', { name: 'Open exercise actions' }).click();
-  await page.getByRole('menuitem', { name: 'Edit targets / replace' }).click();
+  await page.getByRole('button', { name: 'Exercise actions' }).click();
+  await page.getByRole('button', { name: 'Edit targets / replace' }).click();
   await expect(page.getByRole('heading', { name: 'Edit programmed exercise' })).toBeVisible();
   await expect(page.getByLabel('Sets')).toHaveValue('3');
   await page.getByLabel('Sets').fill('4');
   await page.getByRole('button', { name: 'Save' }).click();
   await expect(page.getByText(/4 sets ×/)).toBeVisible();
 
-  await page.getByRole('button', { name: 'Open exercise actions' }).click();
-  await page.getByRole('menuitem', { name: 'Superset' }).click();
+  await page.getByRole('button', { name: 'Exercise actions' }).click();
+  await page.getByRole('button', { name: 'Superset' }).click();
   await page.getByRole('button', { name: 'Link with E2E Actions Row' }).click();
   await expect(page.getByText('Superset A1')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Open exercise actions' }).click();
-  await page.getByRole('menuitem', { name: 'Superset' }).click();
+  await page.getByRole('button', { name: 'Exercise actions' }).click();
+  await page.getByRole('button', { name: 'Superset' }).click();
   await page.getByRole('button', { name: 'Break superset' }).click();
   await expect(page.getByText('Superset A1')).toHaveCount(0);
 });

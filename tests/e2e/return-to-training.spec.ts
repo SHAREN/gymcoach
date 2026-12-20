@@ -138,7 +138,6 @@ test('a long break activates a conservative first working set without replacing 
   // from the selected bar's safe floor instead.
   await expect(notice).toContainText('Conservative starting load: 20 kg.');
 
-  await expect(page.getByRole('button', { name: 'Load (kg)', exact: true })).toHaveText('20');
-  await page.getByText('More set options', { exact: true }).click();
+  await expect(page.getByRole('button', { name: 'Set 1 weight in KG', exact: true })).toHaveText('20');
   await expect(page.getByRole('switch', { name: 'Drop set' })).toBeDisabled();
 });

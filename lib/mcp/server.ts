@@ -672,12 +672,13 @@ Call get_program_design_context with mode NEW_PROGRAM. Ask every required missin
       },
       annotations: { readOnlyHint: true, openWorldHint: false, idempotentHint: true },
     },
-    guardToolHandler(async ({ gymId, includeExerciseCoverage }) =>
-      result({
-        ...await getOwnedGymInventory(principal.userId, baseUrl, gymId, { includeExerciseCoverage }),
-        ...await getMcpGymInventory(principal.userId, baseUrl, gymId),
-      }),
-    ),
+    guardToolHandler(async ({ gymId, includeExerciseCoverage }) => {
+      const legacy = await getOwnedGymInventory(principal.userId, baseUrl, gymId, { includeExerciseCoverage });
+      // Reuse the resolved gym across the two reads. In particular, keep the
+      // documented nested equipment and opt-in coverage for existing clients.
+      const current = await getMcpGymInventory(principal.userId, baseUrl, legacy.gym.id);
+      return result({ ...legacy, ...current, gym: { ...current.gym, ...legacy.gym } });
+    }),
   );
 
   server.registerTool(

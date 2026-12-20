@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '@/lib/db';
+import { initializeOwnedGymSystemProfiles } from '@/lib/gym-system-profiles';
 import { getCurrentUserId } from '@/lib/auth';
 import { consumeMcpWriteQuota, MCP_WRITE_RATE_LIMIT } from '@/lib/mcp/limits';
 import { createGymCoachMcpServer, GYMCOACH_MCP_SCOPE_TOOLS } from '@/lib/mcp/server';
@@ -34,6 +35,7 @@ const GRANTABLE: McpScope[] = [
   'equipment:write',
   'profile:write',
   'sessions:write',
+  'sessions:edit',
 ];
 
 const openServers: Array<ReturnType<typeof createGymCoachMcpServer>> = [];
@@ -83,6 +85,7 @@ async function seed(email: string) {
   const gym = await db.gym.create({
     data: { userId: user.id, name: 'Audit gym', dumbbellWeights: [10, 20] },
   });
+  await db.$transaction((tx) => initializeOwnedGymSystemProfiles(tx, user.id, gym.id));
   await db.user.update({ where: { id: user.id }, data: { activeGymId: gym.id } });
   const cableRow = await db.exercise.create({
     data: {
@@ -115,7 +118,7 @@ async function seed(email: string) {
   });
   const programExercise = workout.exercises[0]!;
   const session = await db.session.create({
-    data: { userId: user.id, gymId: gym.id, finishedAt: new Date() },
+    data: { userId: user.id, gymId: gym.id, startedAt: new Date(Date.now() - 60_000), finishedAt: new Date() },
   });
   const set = await db.set.create({
     data: { sessionId: session.id, exerciseId: cableRow.id, setNumber: 1, weight: 20, reps: 10 },
@@ -124,6 +127,12 @@ async function seed(email: string) {
   const calls: Record<string, Record<string, unknown>> = {
     update_user_properties: { currentWeightKg: 81 },
     update_gym_free_weights: { gymId: gym.id, dumbbellWeights: [99] },
+    update_gym_system_profile: { gymId: gym.id, profile: { kind: 'DUMBBELLS', weightsKg: [99], exerciseIds: [] } },
+    upsert_gym_plate_pool: { gymId: gym.id, name: 'Fixture plates', compatibilityKey: 'fixture_custom', plates: [{ weightKg: 2.5, quantity: 2 }] },
+    reuse_or_create_exercise: { operation: { existingExerciseId: cableRow.id } },
+    reuse_or_create_gym_equipment: { operation: { gymId: gym.id, existingEquipmentId: equipment.id } },
+    bind_exercise_equipment: { operation: { gymId: gym.id, exerciseId: cableRow.id, equipmentId: equipment.id } },
+    import_or_update_workout: { operation: { operationId: 'fixture-audit-amend', sessionId: session.id, sets: [{ id: set.id, reps: 9 }] } },
     upsert_gym_equipment: { gymId: gym.id, name: 'New machine', equipmentType: 'MACHINE' },
     set_gym_equipment_image: { equipmentId: equipment.id, clear: true },
     apply_historical_equipment_backfill: {
@@ -139,6 +148,20 @@ async function seed(email: string) {
         phase: 'Base',
         workouts: [{ name: 'A', exercises: [exercise] }],
       },
+    },
+    create_program_revision: {
+      sourceProgramId: programId,
+      goal: 'Build pulling strength',
+      answers: {
+        trainingExperience: 'INTERMEDIATE', weeklyFrequency: 1, availableDays: [1], sessionDurationMin: 60,
+        healthStatus: 'NO_SIGNIFICANT_ISSUES', limitations: 'none', equipmentAccess: 'Known cable machine in the active gym',
+        postBlockAssessment: {
+          dreadingTraining: false, sleepWorse: false, performanceDecreasing: false, lifeStressHigher: false, achesAndPainsWorse: false,
+        },
+      },
+      program: { name: 'Revision fixture', phase: 'Base', workouts: [{ name: 'Pull', dayOfWeek: 1, exercises: [
+        { ...exercise, name: cableRow.name, muscleGroup: 'BACK_THICKNESS', equipmentType: 'CABLE' },
+      ] }] },
     },
     update_program_metadata: { programId, values: { name: 'Renamed', phase: 'Base' } },
     add_workout: { programId, workout: { name: 'Extra day', exercises: [exercise] } },
@@ -177,11 +200,17 @@ const scopedTools = MCP_SCOPES.flatMap((scope) =>
 const SUCCESS_ORDER = [
   'update_user_properties',
   'update_gym_free_weights',
+  'update_gym_system_profile',
+  'upsert_gym_plate_pool',
+  'reuse_or_create_exercise',
+  'reuse_or_create_gym_equipment',
+  'bind_exercise_equipment',
   'upsert_gym_equipment',
   'set_gym_equipment_image',
   'apply_historical_equipment_backfill',
   'undo_historical_equipment_backfill',
   'create_program',
+  'create_program_revision',
   'update_program_metadata',
   'add_workout',
   'reorder_workout_exercises',
@@ -190,6 +219,7 @@ const SUCCESS_ORDER = [
   'activate_program',
   'remove_program_exercise',
   'log_session',
+  'import_or_update_workout',
 ];
 
 async function auditRows(userId: string) {
@@ -213,7 +243,15 @@ describe('MCP write audit log', () => {
         calls[tool] = { auditId: backfill.id };
       }
       const before = await db.mcpWriteAudit.count({ where: { userId: user.id } });
-      const response = await call(client, calls, tool);
+      let response;
+      if (tool === 'import_or_update_workout') {
+        const preview = await client.callTool({ name: tool, arguments: { ...calls[tool], dryRun: true } });
+        expect(preview.isError, textOf(preview)).toBeFalsy();
+        const { previewToken } = preview.structuredContent as { previewToken: string };
+        response = await client.callTool({ name: tool, arguments: { ...calls[tool], previewToken, confirmed: true } });
+      } else {
+        response = await call(client, calls, tool);
+      }
       expect(response.isError, `${tool}: ${textOf(response)}`).toBeFalsy();
 
       const rows = await auditRows(user.id);

@@ -3,6 +3,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it } from 'vitest';
 import { db } from '@/lib/db';
+import { initializeOwnedGymSystemProfiles } from '@/lib/gym-system-profiles';
 import { setOwnedGymEquipmentImage } from '@/lib/gym-equipment';
 import { createGymCoachMcpServer } from '@/lib/mcp/server';
 import { MCP_LEGACY_WRITE_SCOPES } from '@/lib/mcp/scopes';
@@ -375,6 +376,7 @@ describe('GymCoach MCP gym inventory', () => {
       },
     });
     const gym = await db.gym.create({ data: { userId: user.id, name: 'Olymp' } });
+    await db.$transaction((tx) => initializeOwnedGymSystemProfiles(tx, user.id, gym.id));
     await db.user.update({ where: { id: user.id }, data: { activeGymId: gym.id } });
     const client = await connect(user.id, true);
 
@@ -543,7 +545,7 @@ describe('GymCoach MCP gym inventory', () => {
         }>;
       };
     };
-    expect(inventoryData.gym.equipment).toEqual([
+    expect(inventoryData.gym.equipment.filter((item) => item.id === savedEquipment.id)).toEqual([
       expect.objectContaining({
         id: savedEquipment.id,
         description: 'Plate-loaded converging chest press with an adjustable seat.',
@@ -555,7 +557,7 @@ describe('GymCoach MCP gym inventory', () => {
         exerciseLinks: [expect.objectContaining({ id: exercise.id })],
       }),
     ]);
-    expect(inventoryData.gym.equipment[0]?.image).not.toHaveProperty('url');
+    expect(inventoryData.gym.equipment.find((item) => item.id === savedEquipment.id)?.image).not.toHaveProperty('url');
     // Per-exercise coverage is unbounded, so it is opt-in.
     expect(inventoryData.gym).not.toHaveProperty('exerciseCoverage');
 

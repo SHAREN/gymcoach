@@ -1022,13 +1022,14 @@ export async function buildCurrentSessionContext(
       muscleGroup: pe.exercise.muscleGroup,
       usesBodyweight: pe.exercise.usesBodyweight,
       block: rowBlocks.get(pe.id) ?? null,
-      target: {
+      target: pe.targetSets != null && pe.targetRepsMin != null && pe.targetRepsMax != null
+        && pe.targetRIR != null && pe.restSec != null ? {
         targetSets: pe.targetSets,
         targetRepsMin: pe.targetRepsMin,
         targetRepsMax: pe.targetRepsMax,
         targetRIR: pe.targetRIR,
         restSec: pe.restSec,
-      },
+      } : null,
       setsLogged: serializeSets(
         setsByBlockKey.get(key) ?? [],
         pe.exercise.usesBodyweight,

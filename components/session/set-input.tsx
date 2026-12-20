@@ -412,7 +412,7 @@ export function SetInput({
   }
 
   return (
-    <Card>
+    <Card data-testid="full-set-input">
       <CardContent className="flex flex-col gap-4 pt-6">
         {recommendation && !isCardio && (
           <div className="rounded-md border border-primary/30 bg-primary/5 p-3">
@@ -686,6 +686,7 @@ export function SetInput({
                   <Minus className="size-5" />
                 </Button>
                 <Input
+                  aria-label={t('load', { unit: unitLabel(unit) })}
                   type="number"
                   inputMode="decimal"
                   step="0.1"
@@ -728,6 +729,7 @@ export function SetInput({
                   <Minus className="size-5" />
                 </Button>
                 <Input
+                  aria-label={t('reps')}
                   type="number"
                   inputMode="numeric"
                   value={form.reps}

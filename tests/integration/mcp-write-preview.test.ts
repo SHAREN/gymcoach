@@ -2,6 +2,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '@/lib/db';
+import { initializeOwnedGymSystemProfiles } from '@/lib/gym-system-profiles';
 import {
   consumeMcpDryRunQuota,
   consumeMcpWriteQuota,
@@ -29,6 +30,7 @@ const GRANTABLE: McpScope[] = [
   'equipment:write',
   'profile:write',
   'sessions:write',
+  'sessions:edit',
 ];
 
 const openServers: Array<ReturnType<typeof createGymCoachMcpServer>> = [];
@@ -93,6 +95,7 @@ async function seed(email: string) {
   const gym = await db.gym.create({
     data: { userId: user.id, name: `Preview gym ${email}`, dumbbellWeights: [10, 20] },
   });
+  await db.$transaction((tx) => initializeOwnedGymSystemProfiles(tx, user.id, gym.id));
   await db.user.update({ where: { id: user.id }, data: { activeGymId: gym.id } });
   const cableRow = await db.exercise.create({
     data: {
@@ -122,6 +125,10 @@ async function seed(email: string) {
     include: { exercises: { orderBy: { order: 'asc' } } },
   });
   const [first, second] = workout.exercises;
+  const past = await db.session.create({ data: { userId: user.id, gymId: gym.id, startedAt: new Date(Date.now() - 60_000), finishedAt: new Date() } });
+  const pastSet = await db.set.create({
+    data: { sessionId: past.id, exerciseId: cableRow.id, setNumber: 1, weight: 20, reps: 10, rir: 0.5 },
+  });
 
   // One call per covered tool, in an order where each still has what it
   // needs once the earlier ones are confirmed (the removal last).
@@ -157,6 +164,7 @@ async function seed(email: string) {
     ['add_program_exercise', { workoutId: workout.id, exercise: { ...squat, name: 'Leg Press' } }],
     ['activate_program', { programId }],
     ['remove_program_exercise', { programExerciseId: second!.id }],
+    ['import_or_update_workout', { operation: { operationId: 'fixture-preview-amend', sessionId: past.id, sets: [{ id: pastSet.id, reps: 9 }] } }],
     [
       'log_session',
       {
@@ -403,7 +411,7 @@ describe('MCP write preview (dryRun)', () => {
       targetSets: 5,
     });
     expect(await db.program.count({ where: { userId: user.id, name: 'New program' } })).toBe(1);
-    expect(await db.session.count({ where: { userId: user.id } })).toBe(1);
+    expect(await db.session.count({ where: { userId: user.id } })).toBe(2);
     const audit = await db.mcpWriteAudit.findMany({ where: { userId: user.id } });
     // One OK row per confirmed call; the dry runs left none.
     expect(audit).toHaveLength(calls.length);

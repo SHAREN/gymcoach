@@ -114,7 +114,8 @@ import { IMPORT_KEY_PATTERN, MCP_IMPORT_KEY_MAX_CHARS } from '@/lib/mcp/limits';
 // - Program.createdAt / Program.updatedAt and Exercise.createdAt (server-side
 //   bookkeeping with no user-facing meaning; reset to the import time).
 
-const VERSION = 19;
+const VERSION = 20;
+const LEGACY_MEMBERSHIP_VERSION = 20;
 
 
 // Both projects used version 9 independently. The fork always exported
@@ -255,7 +256,10 @@ export async function GET() {
     if (!user) throw new ApiError(404, 'User not found.');
 
     const dump = {
-      version: VERSION,
+      version: sessions.some((session) => session.exercises.some((row) =>
+        !session.freestyle || row.targetSets == null || row.targetRepsMin == null ||
+        row.targetRepsMax == null || row.targetRIR == null || row.restSec == null
+      )) ? LEGACY_MEMBERSHIP_VERSION : 19,
       exportedAt: new Date().toISOString(),
       user: { email: user.email, createdAt: user.createdAt },
       // Profile fields restored onto the importing account (new in v2).
@@ -395,8 +399,8 @@ export async function GET() {
         notes: s.notes,
         gymName: gyms.find((gym) => gym.id === s.gymId)?.name ?? null,
         // New in v10 (issue #388): the freestyle marker and the list of a
-        // freestyle session (empty for a session run from a workout); both
-        // absent from older backups.
+        // freestyle session. Version 20 also preserves membership-only rows
+        // with no prescription, including those linked to a planned workout.
         freestyle: s.freestyle,
         // New in v11 (issue #562): heart rate of an attached watch recording
         // (null without one); absent from older backups.
@@ -700,11 +704,11 @@ const importSchema = z.object({
             z.object({
               exerciseName: z.string().max(120),
               order: z.number().int().min(0).max(1000),
-              targetSets: z.number().int().min(1).max(20),
-              targetRepsMin: z.number().int().min(1).max(50),
-              targetRepsMax: z.number().int().min(1).max(50),
-              targetRIR: z.number().int().min(0).max(5),
-              restSec: z.number().int().min(15).max(600),
+              targetSets: z.number().int().min(1).max(20).nullable(),
+              targetRepsMin: z.number().int().min(1).max(50).nullable(),
+              targetRepsMax: z.number().int().min(1).max(50).nullable(),
+              targetRIR: z.number().int().min(0).max(5).nullable(),
+              restSec: z.number().int().min(15).max(600).nullable(),
             }),
           )
           .max(100)
@@ -1438,11 +1442,9 @@ export async function POST(req: Request) {
           });
           if (setRows.length > 0) await tx.set.createMany({ data: setRows });
 
-          // Freestyle list (v10). Only a session without a workout reads it,
-          // so it is dropped when the session was re-linked to one; a row
-          // whose exercise is unknown, or named twice, is skipped (the table
-          // holds an exercise once per session).
-          if (!workout && s.exercises && s.exercises.length > 0) {
+          // Older formats only used the list for freestyle. Version 20 also
+          // records legacy membership for planned sessions, independent of targets.
+          if ((!workout || payload.version >= LEGACY_MEMBERSHIP_VERSION) && s.exercises?.length) {
             const seen = new Set<string>();
             const listRows = s.exercises.flatMap((row) => {
               const exId = exerciseIdByName.get(row.exerciseName);
@@ -1455,7 +1457,9 @@ export async function POST(req: Request) {
                   order: row.order,
                   targetSets: row.targetSets,
                   targetRepsMin: row.targetRepsMin,
-                  targetRepsMax: Math.max(row.targetRepsMin, row.targetRepsMax),
+                  targetRepsMax: row.targetRepsMin == null || row.targetRepsMax == null
+                    ? row.targetRepsMax
+                    : Math.max(row.targetRepsMin, row.targetRepsMax),
                   targetRIR: row.targetRIR,
                   restSec: row.restSec,
                 },

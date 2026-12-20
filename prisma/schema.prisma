@@ -490,11 +490,11 @@ model SessionExercise {
   exerciseId    String
   exercise      Exercise @relation(fields: [exerciseId], references: [id])
   order         Int
-  targetSets    Int
-  targetRepsMin Int
-  targetRepsMax Int
-  targetRIR     Int
-  restSec       Int
+  targetSets    Int?
+  targetRepsMin Int?
+  targetRepsMax Int?
+  targetRIR     Int?
+  restSec       Int?
 
   @@unique([sessionId, exerciseId])
   @@index([sessionId, order])

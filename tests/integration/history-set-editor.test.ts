@@ -150,8 +150,13 @@ describe('completed workout strength set editor API', () => {
     mockUserId.mockResolvedValue(user.id);
     const before = await db.set.findUniqueOrThrow({ where: { id: historical.id } });
 
-    const response = await patchSet(
+    const refused = await patchSet(
       jsonRequest('PATCH', { weight: 25, reps: 8, rir: 0.5 }),
+      params(historical.id),
+    );
+    expect(refused.status).toBe(400);
+    const response = await patchSet(
+      jsonRequest('PATCH', { amend: true, weight: 25, reps: 8, rir: 0.5 }),
       params(historical.id),
     );
     expect(response.status).toBe(200);

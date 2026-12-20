@@ -31,6 +31,8 @@ export function toRunnerExercises(rows: FreestyleRow[]): RunnerExercise[] {
   return [...rows]
     .sort((a, b) => a.order - b.order)
     .map((row) => {
+      // Rendering defaults only: never persist an invented historical prescription.
+      const defaults = addedExerciseTargets(row.exercise);
       const autoregulation = defaultIntraSetConfig(row.exercise);
       return {
         id: row.id,
@@ -38,11 +40,11 @@ export function toRunnerExercises(rows: FreestyleRow[]): RunnerExercise[] {
         exerciseId: row.exerciseId,
         exercise: row.exercise,
         order: row.order,
-        targetSets: row.targetSets,
-        targetRepsMin: row.targetRepsMin,
-        targetRepsMax: row.targetRepsMax,
-        targetRIR: row.targetRIR,
-        restSec: row.restSec,
+        targetSets: row.targetSets ?? defaults.targetSets,
+        targetRepsMin: row.targetRepsMin ?? defaults.targetRepsMin,
+        targetRepsMax: row.targetRepsMax ?? defaults.targetRepsMax,
+        targetRIR: row.targetRIR ?? defaults.targetRIR,
+        restSec: row.restSec ?? defaults.restSec,
         tempo: null,
         notes: null,
         supersetGroup: null,

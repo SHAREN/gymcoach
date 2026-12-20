@@ -1,7 +1,7 @@
 import { test, expect, type Page } from '@playwright/test';
 
 async function openMoreSetOptions(page: Page) {
-  await page.getByText('More set options', { exact: true }).click();
+  await expect(page.getByTestId('full-set-input').getByLabel('Quick entry')).toBeVisible();
 }
 
 // Supersets slice 1 (issue #146): pair two exercises in the program builder

@@ -193,10 +193,11 @@ export default async function ExerciseDetailPage({ params, searchParams }: Props
                     </span>
                     <span className="text-xs text-muted-foreground">{t('openSession')}</span>
                   </div>
-                  <div className="grid grid-cols-4 gap-2 text-center text-xs tabular-nums text-muted-foreground">
+                  <div className="grid grid-cols-5 gap-2 text-center text-xs tabular-nums text-muted-foreground">
                     <span>#</span>
                     <span>{unit}</span>
                     <span>REPS</span>
+                    <span>RIR</span>
                     <span>1RM</span>
                     {session.sets
                       .sort((a, b) => a.setNumber - b.setNumber)
@@ -212,6 +213,7 @@ export default async function ExerciseDetailPage({ params, searchParams }: Props
                             })}
                           </span>
                           <span>{set.reps}</span>
+                          <span>{set.rir ?? '-'}</span>
                           <span>
                             {formatWeight(estimate1RM(set.weight, set.reps), unit, {
                               decimals: 1,

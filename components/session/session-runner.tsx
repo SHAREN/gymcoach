@@ -65,6 +65,7 @@ import { RestTimer } from '@/components/session/rest-timer';
 import { RestEndFlash } from '@/components/session/rest-end-flash';
 import { SessionSummary } from '@/components/session/session-summary';
 import { ReturnToTrainingNotice } from '@/components/session/return-to-training-notice';
+import { PreviousSessionSets } from '@/components/session/previous-session-sets';
 import { SessionExerciseStrip } from '@/components/session/session-exercise-strip';
 import { useExerciseName } from '@/components/shared/use-exercise-name';
 import { useTrainingName } from '@/components/shared/use-training-name';
@@ -215,15 +216,26 @@ export function SessionRunner({
   const [droppedEquipmentIds, setDroppedEquipmentIds] = useState<string[]>([]);
   const programExercises = supersetView.ordered;
   const [machineSelections, setMachineSelections] = useState<Record<string, string | null>>({});
+  const equipmentSelectionBlocks = useMemo(() => blockIndexByRow(programExercises), [programExercises]);
   const selectedMachineFor = useCallback((pe: ProgramExerciseWithExercise) => {
-    const existing = Object.prototype.hasOwnProperty.call(machineSelections, pe.id);
-    const config = session.gym?.exerciseConfigs.find((row) => row.exerciseId === pe.exerciseId);
-    const recent = session.sets.filter((set) => set.exerciseId === pe.exerciseId).at(-1)?.gymEquipmentId;
-    const candidate = existing ? machineSelections[pe.id] : (recent ?? config?.preferredEquipmentId);
-    return candidate && !droppedEquipmentIds.includes(candidate) &&
-      sessionEquipment.some((item) => item.id === candidate && item.exerciseLinks.some((link) => link.exerciseId === pe.exerciseId))
-      ? candidate : null;
-  }, [machineSelections, session.gym, session.sets, sessionEquipment, droppedEquipmentIds]);
+    const linked = sessionEquipment.filter((item) =>
+      !droppedEquipmentIds.includes(item.id) && item.exerciseLinks.some((link) => link.exerciseId === pe.exerciseId),
+    );
+    const linkedIds = new Set(linked.map((item) => item.id));
+    if (Object.prototype.hasOwnProperty.call(machineSelections, pe.id)) {
+      const explicit = machineSelections[pe.id];
+      return explicit && linkedIds.has(explicit) ? explicit : null;
+    }
+    const block = equipmentSelectionBlocks.get(pe.id);
+    // Session sets are grouped by exercise and number by the server, not by
+    // recency across alternate machines. Look only at this programmed block.
+    const recent = session.sets.filter((set) =>
+      set.exerciseId === pe.exerciseId && set.gymEquipmentId != null &&
+      linkedIds.has(set.gymEquipmentId) && (block == null || (set.block ?? 0) === block),
+    ).sort((a, b) => new Date(b.completedAt).getTime() - new Date(a.completedAt).getTime())[0]?.gymEquipmentId;
+    const preferred = session.gym?.exerciseConfigs.find((row) => row.exerciseId === pe.exerciseId)?.preferredEquipmentId;
+    return recent ?? (preferred && linkedIds.has(preferred) ? preferred : linked.length === 1 ? linked[0]!.id : null);
+  }, [machineSelections, session.gym, session.sets, sessionEquipment, droppedEquipmentIds, equipmentSelectionBlocks]);
   const returnFor = useCallback((pe: ProgramExerciseWithExercise) => {
     const scoped = equipmentReturnRecommendations?.[pe.id]?.find(
       (entry) => entry.gymEquipmentId === selectedMachineFor(pe),
@@ -605,7 +617,7 @@ export function SessionRunner({
       recoverySec: Math.max(0, (atMs - lastWorkingSet.createdAt) / 1000),
       sameMuscleSuperset,
       allowLoadIncrease,
-      maxWeight: returnRecommendations[pe.id]?.weightCeiling ?? null,
+      maxWeight: returnFor(pe)?.weightCeiling ?? null,
       loadConstraints: loadConstraintsFor(pe),
     });
   }
@@ -1313,6 +1325,7 @@ export function SessionRunner({
             deloadActive={deloadActive}
             unit={unit}
             recommendation={currentRecommendation}
+            returnRecommendation={currentReturnRecommendation}
             loadConstraints={loadConstraintsFor(currentTarget)}
             priorSets={lastPerf?.sets}
             gymId={session.gym?.id ?? null}
@@ -1329,6 +1342,10 @@ equipmentOptions={sessionEquipment.filter(
             onDeleteSet={handleDeleteSet}
             onUpdateSet={handleUpdateSet}
           />
+        )}
+
+        {selectedMachine && lastPerf && (
+          <PreviousSessionSets performance={lastPerf} exerciseId={currentPE.exerciseId} unit={unit} />
         )}
 
         {/* Keep the full logger available while the inline table is introduced:

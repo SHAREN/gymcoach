@@ -135,24 +135,26 @@ describe('historical equipment backfill transactions', () => {
       expect.objectContaining({
         gymEquipmentId: seeded.equipment.id,
         equipmentNameSnapshot: seeded.equipment.name,
-        equipmentLoadSnapshot: {
-          version: 1,
+        equipmentLoadSnapshot: expect.objectContaining({
+          version: 2,
+          gymEquipmentId: seeded.equipment.id,
           equipmentType: 'CABLE',
           manufacturer: null,
           modelName: null,
-          weightOptions: [10, 20, 30],
-        },
+          loadFacts: expect.objectContaining({ state: 'KNOWN', weightOptions: [10, 20, 30] }),
+        }),
       }),
       expect.objectContaining({
         gymEquipmentId: seeded.equipment.id,
         equipmentNameSnapshot: seeded.equipment.name,
-        equipmentLoadSnapshot: {
-          version: 1,
+        equipmentLoadSnapshot: expect.objectContaining({
+          version: 2,
+          gymEquipmentId: seeded.equipment.id,
           equipmentType: 'CABLE',
           manufacturer: null,
           modelName: null,
-          weightOptions: [10, 20, 30],
-        },
+          loadFacts: expect.objectContaining({ state: 'KNOWN', weightOptions: [10, 20, 30] }),
+        }),
       }),
     ]);
     expect(
