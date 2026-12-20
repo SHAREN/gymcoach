@@ -1,3 +1,4 @@
+import { inTransaction, type DbClient } from '@/lib/db-transaction';
 import { createHash } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
@@ -9,6 +10,14 @@ import {
   gymEquipmentUpsertObjectSchema,
 } from '@/lib/schemas/gym-equipment';
 import type { McpPrincipal } from '@/lib/mcp/auth';
+import { guardToolHandler, McpWriteRefusal } from '@/lib/mcp/errors';
+import { consumeMcpDryRunQuota, consumeMcpWriteQuota } from '@/lib/mcp/limits';
+import { recordRefusedMcpDryRun, runAuditedMcpWrite } from '@/lib/mcp/write-audit';
+import {
+  addPreviewRows, assertPreviewStillValid, computeMcpPreviewToken,
+  isPreviewWriteConflict, McpPreviewConflict, MCP_PREVIEW_TOKEN_PATTERN, runMcpDryRun,
+  type PreviewSnapshot,
+} from '@/lib/mcp/write-preview';
 import { EquipmentType, ExerciseCategory, MuscleGroup } from '@/lib/prisma-client';
 import { Prisma } from '@/prisma/generated/client';
 
@@ -95,10 +104,10 @@ export const workoutImportWriteSchema = z
   })
   .strict();
 
-async function getOwnedGym(userId: string, gymId?: string) {
+async function getOwnedGym(userId: string, gymId?: string, client: DbClient = db) {
   const gym = gymId
-    ? await db.gym.findFirst({ where: { id: gymId, userId } })
-    : await db.user.findUnique({ where: { id: userId }, select: { activeGym: true } }).then((u) => u?.activeGym ?? null);
+    ? await client.gym.findFirst({ where: { id: gymId, userId } })
+    : await client.user.findUnique({ where: { id: userId }, select: { activeGym: true } }).then((u) => u?.activeGym ?? null);
   if (!gym) throw new Error(gymId ? 'Gym not found.' : 'No active gym.');
   return gym;
 }
@@ -242,15 +251,16 @@ export async function getExternalAiImportContext(
 export async function reuseOrCreateCanonicalExercise(
   userId: string,
   rawInput: z.input<typeof canonicalExerciseWriteSchema>,
+  client: DbClient = db,
 ) {
   const input = canonicalExerciseWriteSchema.parse(rawInput);
   if (input.existingExerciseId) {
-    const exercise = await db.exercise.findFirst({ where: { id: input.existingExerciseId, userId } });
+    const exercise = await client.exercise.findFirst({ where: { id: input.existingExerciseId, userId } });
     if (!exercise) throw new Error('Exercise not found.');
     return { action: 'reused' as const, exercise };
   }
   const create = input.create!;
-  const existing = await db.exercise.findFirst({ where: { userId, name: { equals: create.name, mode: 'insensitive' } } });
+  const existing = await client.exercise.findFirst({ where: { userId, name: { equals: create.name, mode: 'insensitive' } } });
   if (existing) {
     const compatible =
       existing.muscleGroup === create.muscleGroup &&
@@ -260,18 +270,19 @@ export async function reuseOrCreateCanonicalExercise(
     if (!compatible) throw new Error('An exercise with this name already exists with different canonical fields. Reuse its ID or choose a distinct confirmed name.');
     return { action: 'reused' as const, exercise: existing };
   }
-  const exercise = await db.exercise.create({ data: { userId, ...create, notes: create.notes ?? null } });
+  const exercise = await client.exercise.create({ data: { userId, ...create, notes: create.notes ?? null } });
   return { action: 'created' as const, exercise };
 }
 
 export async function reuseOrCreatePhysicalEquipment(
   userId: string,
   rawInput: z.input<typeof physicalEquipmentWriteSchema>,
+  client: DbClient = db,
 ) {
   const input = physicalEquipmentWriteSchema.parse(rawInput);
-  const gym = await getOwnedGym(userId, input.gymId);
+  const gym = await getOwnedGym(userId, input.gymId, client);
   if (input.existingEquipmentId) {
-    const equipment = await db.gymEquipment.findFirst({
+    const equipment = await client.gymEquipment.findFirst({
       where: { id: input.existingEquipmentId, gymId: gym.id },
       include: { exerciseLinks: true },
     });
@@ -279,7 +290,7 @@ export async function reuseOrCreatePhysicalEquipment(
     return { action: 'reused' as const, equipment };
   }
   const create = input.create!;
-  const sameName = await db.gymEquipment.findFirst({
+  const sameName = await client.gymEquipment.findFirst({
     where: { gymId: gym.id, name: { equals: create.name, mode: 'insensitive' } },
     include: { exerciseLinks: true },
   });
@@ -287,19 +298,20 @@ export async function reuseOrCreatePhysicalEquipment(
     if (sameName.equipmentType !== create.equipmentType) throw new Error('Equipment with this name already exists with a different type. Reuse its ID or choose a distinct confirmed name.');
     return { action: 'reused' as const, equipment: sameName };
   }
-  const saved = await upsertOwnedGymEquipment(userId, gym.id, create);
+  const saved = await upsertOwnedGymEquipment(userId, gym.id, create, client);
   return { action: 'created' as const, ...saved };
 }
 
 export async function bindCompatibleExerciseEquipment(
   userId: string,
   rawInput: z.input<typeof exerciseEquipmentBindingSchema>,
+  client: DbClient = db,
 ) {
   const input = exerciseEquipmentBindingSchema.parse(rawInput);
   const [gym, exercise, equipment] = await Promise.all([
-    db.gym.findFirst({ where: { id: input.gymId, userId }, select: { id: true } }),
-    db.exercise.findFirst({ where: { id: input.exerciseId, userId }, select: { id: true, equipmentType: true } }),
-    db.gymEquipment.findFirst({ where: { id: input.equipmentId, gymId: input.gymId }, select: { id: true, equipmentType: true } }),
+    client.gym.findFirst({ where: { id: input.gymId, userId }, select: { id: true } }),
+    client.exercise.findFirst({ where: { id: input.exerciseId, userId }, select: { id: true, equipmentType: true } }),
+    client.gymEquipment.findFirst({ where: { id: input.equipmentId, gymId: input.gymId }, select: { id: true, equipmentType: true } }),
   ]);
   if (!gym) throw new Error('Gym not found.');
   if (!exercise) throw new Error('Exercise not found.');
@@ -307,18 +319,18 @@ export async function bindCompatibleExerciseEquipment(
   if (exercise.equipmentType !== 'OTHER' && equipment.equipmentType !== 'OTHER' && exercise.equipmentType !== equipment.equipmentType) {
     throw new Error('Exercise and equipment types are incompatible.');
   }
-  await db.$transaction([
-    db.gymEquipmentExercise.upsert({
+  await inTransaction(client, async (tx) => {
+    await tx.gymEquipmentExercise.upsert({
       where: { equipmentId_exerciseId: { equipmentId: equipment.id, exerciseId: exercise.id } },
       create: { equipmentId: equipment.id, exerciseId: exercise.id },
       update: {},
-    }),
-    db.gymExerciseConfig.upsert({
+    });
+    await tx.gymExerciseConfig.upsert({
       where: { gymId_exerciseId: { gymId: gym.id, exerciseId: exercise.id } },
       create: { gymId: gym.id, exerciseId: exercise.id, isAvailable: true },
       update: { isAvailable: true },
-    }),
-  ]);
+    });
+  });
   return { action: 'bound' as const, gymId: gym.id, exerciseId: exercise.id, equipmentId: equipment.id };
 }
 
@@ -356,6 +368,7 @@ export async function importOrUpdateWorkoutData(
   userId: string,
   tokenId: string,
   rawInput: z.input<typeof workoutImportWriteSchema>,
+  transaction?: Prisma.TransactionClient,
 ) {
   const input = workoutImportWriteSchema.parse(rawInput);
   const hash = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
@@ -371,7 +384,7 @@ export async function importOrUpdateWorkoutData(
   const matches = (stored: string) =>
     stored === payloadHash || (!stored.startsWith('v2:') && stored === legacyHash());
   const journalKey = `mcp:${input.operationId}`;
-  const prior = await db.mcpMutation.findUnique({ where: { userId_operationId: { userId, operationId: journalKey } } });
+  const prior = await (transaction ?? db).mcpMutation.findUnique({ where: { userId_operationId: { userId, operationId: journalKey } } });
   if (prior) {
     if (!matches(prior.payloadHash)) throw new Error('This operationId was already used with a different payload.');
     return { ...(prior.result as Record<string, unknown>), idempotentReplay: true };
@@ -379,7 +392,7 @@ export async function importOrUpdateWorkoutData(
 
   if (!input.sessionId && !input.startedAt) throw new Error('startedAt is required for a new session.');
 
-  return db.$transaction(async (tx) => {
+  const write = async (tx: Prisma.TransactionClient) => {
     // Serialize the same user/operation pair so concurrent retries cannot both
     // pass the journal check and race on the unique key. Different operations
     // remain independent.
@@ -474,6 +487,85 @@ export async function importOrUpdateWorkoutData(
     const result = { ok: true, sessionId: session.id, setIds, createdSession: !existingSession, idempotentReplay: false };
     await tx.mcpMutation.create({ data: { userId, tokenId, operationId: journalKey, type: 'IMPORT_OR_UPDATE_WORKOUT', payloadHash, result: result as Prisma.InputJsonObject } });
     return result;
+  };
+  return transaction ? write(transaction) : db.$transaction(write);
+}
+
+const editTool = 'import_or_update_workout';
+const editScope = 'sessions:edit' as const;
+
+export async function executeWorkoutEditTool(
+  principal: McpPrincipal,
+  operation: z.input<typeof workoutImportWriteSchema>,
+  control: { dryRun?: boolean; confirmed?: boolean; previewToken?: string },
+) {
+  const authorizeScope = () => {
+    if (!principal.scopes.includes(editScope)) {
+      throw new McpWriteRefusal('missing_scope', 'This token lacks the sessions:edit scope, which import_or_update_workout requires, also for a dry run.');
+    }
+  };
+  const audit = { principal, tool: editTool, scope: editScope, args: operation };
+  const token = (before: PreviewSnapshot) =>
+    computeMcpPreviewToken({ tool: editTool, userId: principal.userId, args: operation, before });
+  type Result = Awaited<ReturnType<typeof importOrUpdateWorkoutData>>;
+  const write = {
+    capture: async (tx: Prisma.TransactionClient, written?: Result) => {
+      const snapshot: PreviewSnapshot = {};
+      const got = written as { sessionId?: unknown; setIds?: unknown } | undefined;
+      const sessionId = operation.sessionId ?? (typeof got?.sessionId === 'string' ? got.sessionId : undefined);
+      const session = sessionId
+        ? await tx.session.findFirst({ where: { id: sessionId, userId: principal.userId } })
+        : null;
+      const setIds = operation.sets.flatMap((set) => set.id ? [set.id] : []);
+      if (Array.isArray(got?.setIds)) {
+        for (const id of got.setIds) if (typeof id === 'string') setIds.push(id);
+      }
+      const sets = session ? await tx.set.findMany({ where: { id: { in: setIds }, sessionId: session.id } }) : [];
+      const exerciseIds = [...operation.sets.flatMap((set) => set.exerciseId ? [set.exerciseId] : []),
+        ...sets.map((set) => set.exerciseId)];
+      const equipmentIds = [...operation.sets.flatMap((set) => set.gymEquipmentId ? [set.gymEquipmentId] : []),
+        ...sets.flatMap((set) => set.gymEquipmentId ? [set.gymEquipmentId] : [])];
+      addPreviewRows(snapshot, 'Session', session ? [session] : []);
+      addPreviewRows(snapshot, 'Set', sets);
+      addPreviewRows(snapshot, 'Exercise', await tx.exercise.findMany({ where: { id: { in: exerciseIds }, userId: principal.userId },
+        select: { id: true, equipmentType: true, category: true } }));
+      addPreviewRows(snapshot, 'GymEquipment', await tx.gymEquipment.findMany({
+        where: { id: { in: equipmentIds }, gym: { userId: principal.userId } },
+        select: { id: true, gymId: true, name: true, equipmentType: true, exerciseLinks: {
+          select: { exerciseId: true }, orderBy: { exerciseId: 'asc' },
+        } },
+      }));
+      return snapshot;
+    },
+    run: (tx: Prisma.TransactionClient) => importOrUpdateWorkoutData(principal.userId, principal.tokenId, operation, tx),
+  };
+  if (control.dryRun) {
+    try {
+      authorizeScope();
+      consumeMcpDryRunQuota(principal.tokenId);
+    } catch (error) {
+      await recordRefusedMcpDryRun(audit, error);
+      throw error;
+    }
+    return runMcpDryRun(write, token, { long: true });
+  }
+  return runAuditedMcpWrite({
+    ...audit,
+    authorize: () => { authorizeScope(); consumeMcpWriteQuota(principal.tokenId); },
+    isolationLevel: Prisma.TransactionIsolationLevel.RepeatableRead,
+    long: true,
+    run: async (tx) => {
+      if (!control.confirmed || !control.previewToken) {
+        throw new Error('Review dryRun first, then confirm the exact operation with its previewToken.');
+      }
+      await assertPreviewStillValid(tx, write, editTool, control.previewToken, token);
+      try {
+        return await write.run(tx);
+      } catch (error) {
+        if (isPreviewWriteConflict(error)) throw new McpPreviewConflict(editTool);
+        throw error;
+      }
+    },
   });
 }
 
@@ -483,8 +575,17 @@ function mcpResult(data: Record<string, unknown>) {
   return { content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }], structuredContent: data };
 }
 
-function requireWorkflowWrite(principal: McpPrincipal) {
-  if (!principal.canWrite) throw new Error('This GymCoach MCP token is read-only. Create a write-enabled token in Settings.');
+function requireWorkflowWrite(principal: McpPrincipal, tool: string) {
+  if (!principal.scopes.includes('equipment:write')) {
+    throw new McpWriteRefusal('missing_scope', `This token lacks the equipment:write scope, which ${tool} requires.`);
+  }
+  consumeMcpWriteQuota(principal.tokenId);
+}
+
+function auditedInventoryWrite<T>(
+  principal: McpPrincipal, tool: string, args: unknown, run: (tx: Prisma.TransactionClient) => Promise<T>,
+) {
+  return runAuditedMcpWrite({ principal, tool, scope: 'equipment:write', args, authorize: () => requireWorkflowWrite(principal, tool), run });
 }
 
 export function registerExternalAiWorkflowTools(server: McpServer, options: { principal: McpPrincipal }) {
@@ -501,26 +602,37 @@ export function registerExternalAiWorkflowTools(server: McpServer, options: { pr
     description: 'Reuses a trainee-owned exercise ID or creates explicitly specified canonical exercise fields. Performs no semantic inference.',
     inputSchema: z.object({ confirmed: confirmedWorkflowWrite, operation: canonicalExerciseWriteSchema }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ operation }) => { requireWorkflowWrite(principal); return mcpResult(await reuseOrCreateCanonicalExercise(principal.userId, operation)); });
+  }, guardToolHandler(async ({ operation }) =>
+    mcpResult(await auditedInventoryWrite(principal, 'reuse_or_create_exercise', operation, (tx) => reuseOrCreateCanonicalExercise(principal.userId, operation, tx))),
+  ));
 
   server.registerTool('reuse_or_create_gym_equipment', {
     title: 'Reuse or create physical gym equipment',
     description: 'Reuses equipment in the selected owned gym or creates explicit facts only. Unknown manufacturer/model/load details must remain null, omitted or loadConfigurationKnown=false.',
     inputSchema: z.object({ confirmed: confirmedWorkflowWrite, operation: physicalEquipmentWriteSchema }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ operation }) => { requireWorkflowWrite(principal); return mcpResult(await reuseOrCreatePhysicalEquipment(principal.userId, operation)); });
+  }, guardToolHandler(async ({ operation }) =>
+    mcpResult(await auditedInventoryWrite(principal, 'reuse_or_create_gym_equipment', operation, (tx) => reuseOrCreatePhysicalEquipment(principal.userId, operation, tx))),
+  ));
 
   server.registerTool('bind_exercise_equipment', {
     title: 'Bind compatible exercise and equipment',
     description: 'Links a trainee-owned exercise to physical equipment in the selected owned gym only when equipment types are compatible.',
     inputSchema: z.object({ confirmed: confirmedWorkflowWrite, operation: exerciseEquipmentBindingSchema }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ operation }) => { requireWorkflowWrite(principal); return mcpResult(await bindCompatibleExerciseEquipment(principal.userId, operation)); });
+  }, guardToolHandler(async ({ operation }) =>
+    mcpResult(await auditedInventoryWrite(principal, 'bind_exercise_equipment', operation, (tx) => bindCompatibleExerciseEquipment(principal.userId, operation, tx))),
+  ));
 
   server.registerTool('import_or_update_workout', {
     title: 'Import or update resolved workout data',
-    description: 'Creates resolved workouts or edits existing ones. For edits, omitted fields are kept and explicit null clears nullable fields; include sessionId and the set id to edit an existing set. New sessions require startedAt; new sets require exerciseId, setNumber, weight and reps. operationId makes retries idempotent; ownership, gym scope and equipment compatibility are revalidated before commit.',
-    inputSchema: z.object({ confirmed: confirmedWorkflowWrite, operation: workoutImportWriteSchema }),
+    description: 'Creates resolved workouts or edits existing ones. For edits, omitted fields are kept and explicit null clears nullable fields; include sessionId and the set id to edit an existing set. Use dryRun: true for a fresh preview and then confirm with its previewToken. New sessions require startedAt; new sets require exerciseId, setNumber, weight and reps. operationId makes retries idempotent; ownership, gym scope and equipment compatibility are revalidated before commit.',
+    inputSchema: z.object({
+      confirmed: z.literal(true).optional(),
+      dryRun: z.boolean().optional(),
+      previewToken: z.string().regex(MCP_PREVIEW_TOKEN_PATTERN).optional(),
+      operation: workoutImportWriteSchema,
+    }),
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
-  }, async ({ operation }) => { requireWorkflowWrite(principal); return mcpResult(await importOrUpdateWorkoutData(principal.userId, principal.tokenId, operation)); });
+  }, guardToolHandler(async ({ operation, ...control }) => mcpResult({ ...await executeWorkoutEditTool(principal, operation, control) })));
 }

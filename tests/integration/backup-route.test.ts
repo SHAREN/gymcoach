@@ -60,11 +60,15 @@ async function seedFullUser(email: string) {
       passwordHash: 'x',
       displayName: 'Julien',
       bodyweight: 82.5,
+      bodyweightGoalKg: 78,
       sex: 'MALE',
       heightCm: 181,
       goal: 'HYPERTROPHY',
       weeklyFrequency: 4,
       unit: 'LB',
+      // An explicit choice that differs from what the weight unit would give.
+      distanceUnit: 'KM',
+      effortScale: 'RPE',
       deloadUntil: new Date('2026-07-05T00:00:00.000Z'),
     },
   });
@@ -75,6 +79,7 @@ async function seedFullUser(email: string) {
       muscleGroup: 'CHEST',
       category: 'COMPOUND',
       equipmentType: 'BARBELL',
+      isFavorite: true,
     },
   });
   const pullup = await db.exercise.create({
@@ -198,6 +203,15 @@ async function seedFullUser(email: string) {
             notes: 'top set',
             completedAt: new Date('2026-06-01T10:10:00.000Z'),
           },
+          // Second block of a repeated lift (issue #429, v8).
+          {
+            exerciseId: bench.id,
+            setNumber: 1,
+            weight: 60,
+            reps: 10,
+            block: 1,
+            completedAt: new Date('2026-06-01T10:30:00.000Z'),
+          },
           {
             exerciseId: running.id,
             setNumber: 1,
@@ -305,7 +319,7 @@ beforeEach(() => {
 });
 
 describe('GET /api/backup - export completeness (issue #168)', () => {
-  it('exports version 9 with permanent free-weight profiles and all earlier backup fields', async () => {
+  it('exports v19 with both permanent free-weight profiles and upstream effort settings', async () => {
     const user = await seedFullUser('a@test.dev');
     actAs(user.id);
 
@@ -313,15 +327,20 @@ describe('GET /api/backup - export completeness (issue #168)', () => {
     expect(res.status).toBe(200);
     const dump = await res.json();
 
-    expect(dump.version).toBe(9);
+    expect(dump.version).toBe(19);
     expect(dump.profile).toMatchObject({
       displayName: 'Julien',
       bodyweight: 82.5,
+      bodyweightGoalKg: 78,
       sex: 'MALE',
       heightCm: 181,
       goal: 'HYPERTROPHY',
       weeklyFrequency: 4,
       unit: 'LB',
+      // v14 (issue #582): the distance unit preference rides along.
+      distanceUnit: 'KM',
+      // v9 (issue #390): the effort scale preference rides along.
+      effortScale: 'RPE',
       deloadUntil: '2026-07-05T00:00:00.000Z',
       activeGymName: 'Basement',
     });
@@ -407,10 +426,20 @@ describe('GET /api/backup - export completeness (issue #168)', () => {
         }),
       ]),
     );
+    // v7 (issue #404): the favourite flag rides along.
+    expect(pullup.isFavorite).toBe(false);
+    expect(dump.exercises.find((e: { name: string }) => e.name === 'Bench Press').isFavorite).toBe(
+      true,
+    );
     expect(dump.sessions[0].gymName).toBe('Basement');
 
     const sets = dump.sessions[0].sets as Array<Record<string, unknown>>;
-    const benchSet = sets.find((s) => s.exerciseName === 'Bench Press');
+    const benchSet = sets.find((s) => s.exerciseName === 'Bench Press' && s.block == null);
+    // v8 (issue #429): the block of a repeated lift rides along.
+    expect(sets.find((s) => s.exerciseName === 'Bench Press' && s.block === 1)).toMatchObject({
+      weight: 60,
+      reps: 10,
+    });
     expect(benchSet).toMatchObject({
       gymEquipmentName: 'Competition bench station',
       equipmentNameSnapshot: 'Competition bench station',
@@ -532,15 +561,51 @@ describe('POST /api/backup - restore round trip (issue #168)', () => {
     });
     expect(goalB?.exercise.userId).toBe(userB.id);
     expect(goalB?.exercise.name).toBe('Bench Press');
+    // The favourite flag was restored (v7, issue #404).
+    expect(goalB?.exercise.isFavorite).toBe(true);
+    const pullupB = await db.exercise.findFirst({ where: { userId: userB.id, name: 'Pull-up' } });
+    expect(pullupB?.isFavorite).toBe(false);
 
     // The profile (including deload state) was restored onto user B.
     const profileB = await db.user.findUnique({ where: { id: userB.id } });
     expect(profileB?.displayName).toBe('Julien');
     expect(profileB?.unit).toBe('LB');
+    expect(profileB?.distanceUnit).toBe('KM');
+    expect(profileB?.effortScale).toBe('RPE');
+    expect(profileB?.bodyweightGoalKg).toBe(78);
     expect(profileB?.deloadUntil?.toISOString()).toBe('2026-07-05T00:00:00.000Z');
     const activeGymB = await db.gym.findFirst({ where: { id: profileB?.activeGymId ?? '' } });
     expect(activeGymB?.name).toBe('Basement');
     expect(profileB?.email).toBe('b@test.dev');
+  });
+
+  it('restores a block kept after its back-off row was removed, unchanged (issue #475)', async () => {
+    // Reachable state: log a BBB day, then remove the back-off row. The seed's
+    // Upper A holds the bench once but keeps its block 1 set. Every reader
+    // normalizes at read time, so the restore keeps the stored block exactly.
+    const userA = await seedFullUser('blocks-a@test.dev');
+    actAs(userA.id);
+    const dump = await (await getBackup()).json();
+
+    const userB = await db.user.create({ data: { email: 'blocks-b@test.dev', passwordHash: 'x' } });
+    actAs(userB.id);
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+
+    const bench = await db.set.findMany({
+      where: { session: { userId: userB.id, workout: { name: 'Upper A' } }, exercise: { name: 'Bench Press' } },
+      orderBy: { block: 'asc' },
+      select: { block: true, weight: true },
+    });
+    expect(
+      await db.programExercise.count({
+        where: { workout: { name: 'Upper A', program: { userId: userB.id } }, exercise: { name: 'Bench Press' } },
+      }),
+    ).toBe(1);
+    expect(bench).toEqual([
+      { block: 1, weight: 60 },
+      { block: null, weight: 100 },
+    ]);
   });
 
   it('still restores a version 1 backup (fields and models added in v2 absent)', async () => {
@@ -634,6 +699,8 @@ describe('POST /api/backup - restore round trip (issue #168)', () => {
     // v2 fields default to their pre-#168 values.
     const squat = await db.exercise.findFirst({ where: { userId: user.id } });
     expect(squat?.usesBodyweight).toBe(false);
+    // v7 field: an older backup imports with no favourites.
+    expect(squat?.isFavorite).toBe(false);
     const pe = await db.programExercise.findFirst({
       where: { workout: { program: { userId: user.id } } },
     });
@@ -690,6 +757,470 @@ describe('POST /api/backup - malformed and oversized input (issue #168)', () => 
     expect(await countsFor(user.id)).toEqual(before);
   });
 
+  it('keeps the account effort scale when a version 8 backup has none (issue #390)', async () => {
+    // seedFullUser sets RPE, so a restore that fell back to the column default
+    // (RIR) instead of leaving the account alone would show here.
+    const user = await seedFullUser('v8-scale@test.dev');
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+
+    dump.version = 8;
+    delete dump.profile.effortScale;
+    // A value that differs from the seed, to see the profile being restored.
+    dump.profile.displayName = 'Restored From V8';
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+
+    const after = await db.user.findUnique({ where: { id: user.id } });
+    expect(after?.effortScale).toBe('RPE');
+    // The rest of the profile was still restored from the file.
+    expect(after?.displayName).toBe('Restored From V8');
+  });
+
+  // Issue #562 (v11): the heart rate of an attached watch recording rides on
+  // the session, both ways.
+  it('round-trips the session heart rate into another account (issue #562)', async () => {
+    const user = await seedFullUser('hr-source@test.dev');
+    const hrTrack = [
+      { t: 0, hr: 96 },
+      { t: 60, hr: 131 },
+      { t: 120, hr: 165 },
+    ];
+    const first = await db.session.findFirstOrThrow({
+      where: { userId: user.id },
+      orderBy: { startedAt: 'asc' },
+    });
+    await db.session.update({
+      where: { id: first.id },
+      data: { avgHr: 118, maxHr: 165, hrTrack },
+    });
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    const exported = dump.sessions.find(
+      (s: { startedAt: string }) => s.startedAt === first.startedAt.toISOString(),
+    );
+    expect(exported).toMatchObject({ avgHr: 118, maxHr: 165, hrTrack });
+
+    const target = await db.user.create({ data: { email: 'hr-target@test.dev', passwordHash: 'x' } });
+    actAs(target.id);
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+
+    const restored = await db.session.findFirstOrThrow({
+      where: { userId: target.id, startedAt: first.startedAt },
+    });
+    expect(restored.avgHr).toBe(118);
+    expect(restored.maxHr).toBe(165);
+    expect(restored.hrTrack).toEqual(hrTrack);
+    // A session without an attachment stays without one.
+    const others = await db.session.findMany({
+      where: { userId: target.id, NOT: { id: restored.id } },
+    });
+    for (const s of others) {
+      expect(s.avgHr).toBeNull();
+      expect(s.maxHr).toBeNull();
+      expect(s.hrTrack).toBeNull();
+    }
+    expect(comparable(await (await getBackup()).json())).toEqual(comparable(dump));
+  });
+
+  // Issue #576 (v13): the heart rate of a set read from the attached watch
+  // recording rides on the set, both ways, next to the logged heart rate.
+  it('round-trips the per-set watch heart rate into another account (issue #576)', async () => {
+    const user = await seedFullUser('set-hr-source@test.dev');
+    const set = await db.set.findFirstOrThrow({
+      where: { session: { userId: user.id } },
+      orderBy: [{ completedAt: 'asc' }, { id: 'asc' }],
+    });
+    await db.set.update({ where: { id: set.id }, data: { watchAvgHr: 131, watchMaxHr: 152 } });
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    expect(dump.version).toBe(19);
+    const exportedSets = dump.sessions.flatMap(
+      (s: { sets: Array<{ watchAvgHr: number | null; watchMaxHr: number | null }> }) => s.sets,
+    );
+    expect(
+      exportedSets.filter((s: { watchAvgHr: number | null }) => s.watchAvgHr === 131),
+    ).toHaveLength(1);
+
+    const target = await db.user.create({
+      data: { email: 'set-hr-target@test.dev', passwordHash: 'x' },
+    });
+    actAs(target.id);
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+
+    const restored = await db.set.findMany({ where: { session: { userId: target.id } } });
+    expect(restored.length).toBe(exportedSets.length);
+    const withWatch = restored.filter((s) => s.watchAvgHr != null || s.watchMaxHr != null);
+    expect(withWatch).toHaveLength(1);
+    expect(withWatch[0]).toMatchObject({
+      watchAvgHr: 131,
+      watchMaxHr: 152,
+      // The logged heart rate columns are carried separately, unchanged.
+      avgHr: set.avgHr,
+      maxHr: set.maxHr,
+      weight: set.weight,
+      reps: set.reps,
+    });
+    expect(comparable(await (await getBackup()).json())).toEqual(comparable(dump));
+  });
+
+  // Issue #632 (v17): the importKey of a session an agent logged through MCP
+  // log_session rides along, so a retried import after a restore finds it.
+  it('round-trips the MCP importKey, and restoring twice keeps one session per key', async () => {
+    const user = await seedFullUser('import-key-source@test.dev');
+    const first = await db.session.findFirstOrThrow({
+      where: { userId: user.id },
+      orderBy: { startedAt: 'asc' },
+    });
+    await db.session.update({ where: { id: first.id }, data: { importKey: 'sheet-2026-12-01' } });
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    expect(dump.version).toBe(19);
+    expect(
+      dump.sessions.filter((s: { importKey: string | null }) => s.importKey === 'sheet-2026-12-01'),
+    ).toHaveLength(1);
+
+    const target = await db.user.create({
+      data: { email: 'import-key-target@test.dev', passwordHash: 'x' },
+    });
+    actAs(target.id);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+      expect(res.status).toBe(200);
+    }
+    const restored = await db.session.findMany({
+      where: { userId: target.id, importKey: 'sheet-2026-12-01' },
+    });
+    expect(restored).toHaveLength(1);
+    expect(restored[0]!.startedAt).toEqual(first.startedAt);
+    // The source account keeps its own session: the key is unique per user.
+    expect(
+      await db.session.count({ where: { userId: user.id, importKey: 'sheet-2026-12-01' } }),
+    ).toBe(1);
+    expect(comparable(await (await getBackup()).json())).toEqual(comparable(dump));
+  });
+
+  it('keeps a repeated importKey on the first session only instead of failing the restore (issue #632)', async () => {
+    const user = await seedFullUser('import-key-dup@test.dev');
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    const [session] = dump.sessions as Array<{ startedAt: string; importKey: string | null }>;
+    session!.importKey = 'sheet-dup';
+    dump.sessions.push({
+      ...session!,
+      startedAt: new Date(new Date(session!.startedAt).getTime() - 86_400_000).toISOString(),
+    });
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+    const keyed = await db.session.findMany({ where: { userId: user.id, importKey: 'sheet-dup' } });
+    expect(keyed).toHaveLength(1);
+    expect(keyed[0]!.startedAt.toISOString()).toBe(session!.startedAt);
+    expect(await db.session.count({ where: { userId: user.id } })).toBe(dump.sessions.length);
+  });
+
+  it('rejects an importKey outside the log_session bounds, existing data untouched (issue #632)', async () => {
+    const user = await seedFullUser('import-key-bad@test.dev');
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    const before = await db.session.count({ where: { userId: user.id } });
+    dump.sessions[0].importKey = 'has spaces';
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(400);
+    expect(await db.session.count({ where: { userId: user.id } })).toBe(before);
+  });
+
+  // Issue #611 (v18): the generated sessions program keeps its marker and
+  // its workouts their draft ids, so a restore neither loses the program nor
+  // makes the generated workouts permanent.
+  async function seedGeneratedSessions(userId: string) {
+    return db.program.create({
+      data: {
+        userId,
+        name: 'Generated sessions',
+        phase: 'General',
+        isActive: false,
+        kind: 'GENERATED_SESSIONS',
+        workouts: {
+          create: [
+            { name: 'Today push', order: 1, draftId: '3f2b8c1e-6d4a-4b7e-9f1a-2c3d4e5f6a7b' },
+            { name: 'Added by hand', order: 2 },
+          ],
+        },
+      },
+      include: { workouts: true },
+    });
+  }
+
+  it('round-trips the generated sessions program and its draft ids, idempotently (issue #611)', async () => {
+    const user = await seedFullUser('generated-source@test.dev');
+    await seedGeneratedSessions(user.id);
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    expect(dump.version).toBe(19);
+    const generated = dump.programs.find((p: { kind: string }) => p.kind === 'GENERATED_SESSIONS');
+    expect(generated.workouts.map((w: { draftId: string | null }) => w.draftId)).toEqual([
+      '3f2b8c1e-6d4a-4b7e-9f1a-2c3d4e5f6a7b',
+      null,
+    ]);
+    expect(
+      dump.programs.filter((p: { kind: string }) => p.kind === 'STANDARD').length,
+    ).toBeGreaterThan(0);
+
+    const target = await db.user.create({
+      data: { email: 'generated-target@test.dev', passwordHash: 'x' },
+    });
+    actAs(target.id);
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+      expect(res.status).toBe(200);
+    }
+    const programs = await db.program.findMany({
+      where: { userId: target.id, kind: 'GENERATED_SESSIONS' },
+      include: { workouts: { orderBy: { order: 'asc' } } },
+    });
+    expect(programs).toHaveLength(1);
+    expect(programs[0]!.workouts.map((w) => [w.name, w.draftId])).toEqual([
+      ['Today push', '3f2b8c1e-6d4a-4b7e-9f1a-2c3d4e5f6a7b'],
+      ['Added by hand', null],
+    ]);
+    expect(comparable(await (await getBackup()).json())).toEqual(comparable(dump));
+  });
+
+  it('restores a version 17 backup without kind or draft id as before (issue #611)', async () => {
+    const user = await seedFullUser('generated-v17@test.dev');
+    await seedGeneratedSessions(user.id);
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    dump.version = 17;
+    for (const p of dump.programs) {
+      delete p.kind;
+      for (const w of p.workouts) delete w.draftId;
+    }
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+    const programs = await db.program.findMany({
+      where: { userId: user.id },
+      include: { workouts: true },
+    });
+    expect(programs.length).toBe(dump.programs.length);
+    for (const p of programs) {
+      expect(p.kind).toBe('STANDARD');
+      for (const w of p.workouts) expect(w.draftId).toBeNull();
+    }
+  });
+
+  it('keeps one generated program and drops stray or repeated draft ids instead of failing (issue #611)', async () => {
+    const user = await seedFullUser('generated-edited@test.dev');
+    await seedGeneratedSessions(user.id);
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    const generated = dump.programs.find((p: { kind: string }) => p.kind === 'GENERATED_SESSIONS');
+    const draftId = generated.workouts[0].draftId;
+    // A repeated draft id inside the generated program.
+    generated.workouts.push({ ...generated.workouts[0], name: 'Today push again', order: 3 });
+    // A second program marked as generated, listed after the first one.
+    dump.programs.push({ ...generated, name: 'Second generated' });
+    // A draft id on a standard program.
+    const standard = dump.programs.find((p: { kind: string }) => p.kind === 'STANDARD');
+    standard.workouts[0].draftId = '0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d';
+
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+    const marked = await db.program.findMany({
+      where: { userId: user.id, kind: 'GENERATED_SESSIONS' },
+      include: { workouts: { orderBy: { order: 'asc' } } },
+    });
+    expect(marked).toHaveLength(1);
+    expect(marked[0]!.name).toBe('Generated sessions');
+    expect(marked[0]!.workouts.map((w) => [w.name, w.draftId])).toEqual([
+      ['Today push', draftId],
+      ['Added by hand', null],
+      ['Today push again', null],
+    ]);
+    const others = await db.workout.findMany({
+      where: { program: { userId: user.id, kind: 'STANDARD' } },
+    });
+    expect(others.length).toBeGreaterThan(0);
+    for (const w of others) expect(w.draftId).toBeNull();
+  });
+
+  it('rejects an unknown program kind or a malformed draft id, existing data untouched (issue #611)', async () => {
+    const user = await seedFullUser('generated-bad@test.dev');
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    const before = await db.program.count({ where: { userId: user.id } });
+    for (const mutate of [
+      (d: typeof dump) => {
+        d.programs[0].kind = 'SECRET';
+      },
+      (d: typeof dump) => {
+        d.programs[0].workouts[0].draftId = 'not-a-uuid';
+      },
+      (d: typeof dump) => {
+        d.programs[0].workouts[0].draftId = 'x'.repeat(10_000);
+      },
+    ]) {
+      const edited = structuredClone(dump);
+      mutate(edited);
+      const res = await postBackup(jsonReq({ payload: edited, confirmReplace: true }));
+      expect(res.status).toBe(400);
+      expect(await db.program.count({ where: { userId: user.id } })).toBe(before);
+      expect(await db.program.count({ where: { userId: user.id, kind: 'STANDARD' } })).toBe(before);
+    }
+  });
+
+  it('still imports a version 12 backup without the per-set heart rate (issue #576)', async () => {
+    const user = await seedFullUser('set-hr-v12@test.dev');
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    dump.version = 12;
+    for (const s of dump.sessions) {
+      for (const set of s.sets) {
+        delete set.watchAvgHr;
+        delete set.watchMaxHr;
+      }
+    }
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+    const sets = await db.set.findMany({ where: { session: { userId: user.id } } });
+    expect(sets.length).toBeGreaterThan(0);
+    for (const set of sets) {
+      expect(set.watchAvgHr).toBeNull();
+      expect(set.watchMaxHr).toBeNull();
+    }
+  });
+
+  it('rejects an out-of-bounds per-set heart rate, existing data untouched (issue #576)', async () => {
+    const user = await seedFullUser('set-hr-victim@test.dev');
+    actAs(user.id);
+    const before = await countsFor(user.id);
+    const dump = await (await getBackup()).json();
+    for (const bad of [{ watchAvgHr: 39 }, { watchAvgHr: 120.5 }, { watchMaxHr: 251 }]) {
+      const payload = structuredClone(dump);
+      const withSets = payload.sessions.find((s: { sets: unknown[] }) => s.sets.length > 0);
+      Object.assign(withSets.sets[0], bad);
+      const res = await postBackup(jsonReq({ payload, confirmReplace: true }));
+      expect(res.status).toBe(400);
+      expect(await countsFor(user.id)).toEqual(before);
+    }
+  });
+
+  it('still imports a version 10 backup without the session heart rate (issue #562)', async () => {
+    const user = await seedFullUser('hr-v10@test.dev');
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+    dump.version = 10;
+    for (const s of dump.sessions) {
+      delete s.avgHr;
+      delete s.maxHr;
+      delete s.hrTrack;
+    }
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+    const sessions = await db.session.findMany({ where: { userId: user.id } });
+    expect(sessions.length).toBe(dump.sessions.length);
+    for (const s of sessions) {
+      expect(s.avgHr).toBeNull();
+      expect(s.hrTrack).toBeNull();
+    }
+  });
+
+  it('rejects an out-of-bounds session heart rate without touching existing data (issue #562)', async () => {
+    const user = await seedFullUser('hr-victim@test.dev');
+    actAs(user.id);
+    const before = await countsFor(user.id);
+    const dump = await (await getBackup()).json();
+
+    for (const bad of [
+      { avgHr: 300 },
+      { maxHr: 12 },
+      { hrTrack: [{ t: 0, hr: 999 }] },
+      { hrTrack: [{ t: -5, hr: 120 }] },
+      { hrTrack: Array.from({ length: 501 }, (_, t) => ({ t, hr: 120 })) },
+    ]) {
+      const payload = structuredClone(dump);
+      Object.assign(payload.sessions[0], bad);
+      const res = await postBackup(jsonReq({ payload, confirmReplace: true }));
+      expect(res.status).toBe(400);
+    }
+    expect(await countsFor(user.id)).toEqual(before);
+  });
+
+  it('keeps the account distance unit when a version 13 backup has none (issue #582)', async () => {
+    // seedFullUser sets KM on a pounds account, so a restore that cleared the
+    // column (automatic: miles) instead of leaving it alone would show here.
+    const user = await seedFullUser('v13-distance@test.dev');
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+
+    dump.version = 13;
+    delete dump.profile.distanceUnit;
+    dump.profile.displayName = 'Restored From V13';
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+
+    const after = await db.user.findUnique({ where: { id: user.id } });
+    expect(after?.distanceUnit).toBe('KM');
+    expect(after?.displayName).toBe('Restored From V13');
+  });
+
+  it('restores an automatic distance unit as automatic (issue #582)', async () => {
+    const source = await seedFullUser('auto-distance-a@test.dev');
+    await db.user.update({ where: { id: source.id }, data: { distanceUnit: null } });
+    actAs(source.id);
+    const dump = await (await getBackup()).json();
+    expect(dump.profile.distanceUnit).toBeNull();
+
+    // The importing account had an explicit unit: the backup's null wins.
+    const target = await db.user.create({
+      data: { email: 'auto-distance-b@test.dev', passwordHash: 'x', distanceUnit: 'MI' },
+    });
+    actAs(target.id);
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+    const after = await db.user.findUnique({ where: { id: target.id } });
+    expect(after?.distanceUnit).toBeNull();
+    // The source account is untouched by another account's import.
+    const sourceAfter = await db.user.findUnique({ where: { id: source.id } });
+    expect(sourceAfter?.distanceUnit).toBeNull();
+    expect(sourceAfter?.unit).toBe('LB');
+  });
+
+  it('rejects an unknown distance unit without touching existing data (issue #582)', async () => {
+    const user = await seedFullUser('victim-distance@test.dev');
+    actAs(user.id);
+    const before = await countsFor(user.id);
+    const dump = await (await getBackup()).json();
+
+    for (const bad of ['mi', 'MILES', 5]) {
+      const payload = structuredClone(dump);
+      payload.profile.distanceUnit = bad;
+      const res = await postBackup(jsonReq({ payload, confirmReplace: true }));
+      expect(res.status).toBe(400);
+    }
+
+    expect(await countsFor(user.id)).toEqual(before);
+    const after = await db.user.findUnique({ where: { id: user.id } });
+    expect(after?.distanceUnit).toBe('KM');
+  });
+
+  it('rejects an unknown effort scale without touching existing data (issue #390)', async () => {
+    const user = await seedFullUser('victim-scale@test.dev');
+    actAs(user.id);
+    const before = await countsFor(user.id);
+    const dump = await (await getBackup()).json();
+
+    dump.profile.effortScale = 'BORG';
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(400);
+
+    expect(await countsFor(user.id)).toEqual(before);
+    const after = await db.user.findUnique({ where: { id: user.id } });
+    expect(after?.effortScale).toBe('RPE');
+  });
+
   it('rejects a non-JSON body and a missing confirmReplace', async () => {
     const user = await seedFullUser('victim2@test.dev');
     actAs(user.id);
@@ -728,6 +1259,50 @@ describe('POST /api/backup - malformed and oversized input (issue #168)', () => 
     expect(await countsFor(user.id)).toEqual(before);
     const dumpAfter = await (await getBackup()).json();
     expect(comparable(dumpAfter)).toEqual(comparable(pristine));
+  });
+
+  it('purges the MCP backfill audits of the sets it replaces, and only those', async () => {
+    const user = await seedFullUser('audited@test.dev');
+    const other = await db.user.create({
+      data: { email: 'bystander@test.dev', passwordHash: 'x' },
+    });
+    const oldSet = await db.set.findFirstOrThrow({ where: { session: { userId: user.id } } });
+    const auditData = {
+      gymId: 'gym-before-restore',
+      exerciseId: oldSet.exerciseId,
+      equipmentId: 'equipment-before-restore',
+      setIds: [oldSet.id],
+      equipmentSnapshot: { gymEquipmentId: 'equipment-before-restore' },
+    };
+    await db.mcpHistoricalEquipmentBackfillAudit.create({
+      data: { ...auditData, userId: user.id },
+    });
+    await db.mcpHistoricalEquipmentBackfillAudit.create({
+      data: { ...auditData, userId: other.id },
+    });
+    actAs(user.id);
+    const dump = await (await getBackup()).json();
+
+    // A restore that fails mid-transaction rolls the purge back with the rest.
+    const broken = JSON.parse(JSON.stringify(dump));
+    broken.exercises.push({ ...broken.exercises[0] });
+    expect((await postBackup(jsonReq({ payload: broken, confirmReplace: true }))).status).toBe(409);
+    expect(await db.mcpHistoricalEquipmentBackfillAudit.count({ where: { userId: user.id } })).toBe(
+      1,
+    );
+
+    const res = await postBackup(jsonReq({ payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+
+    // The audited set id no longer exists, so its audit is gone with it...
+    expect(await db.set.findUnique({ where: { id: oldSet.id } })).toBeNull();
+    expect(await db.mcpHistoricalEquipmentBackfillAudit.count({ where: { userId: user.id } })).toBe(
+      0,
+    );
+    // ...while another user's audit trail is untouched.
+    expect(
+      await db.mcpHistoricalEquipmentBackfillAudit.count({ where: { userId: other.id } }),
+    ).toBe(1);
   });
 
   it('rejects an oversized body with 413 while reading it', async () => {
@@ -844,5 +1419,37 @@ describe('POST /api/backup - gym normalization on import (issue #286)', () => {
     // The active gym still resolves to the surviving row.
     const profile = await db.user.findUnique({ where: { id: user.id } });
     expect(profile?.activeGymId).toBe(gym.id);
+  });
+});
+
+describe('fork/upstream backup compatibility in the integrated format', () => {
+  it('restores a fork v9 backup with a half-step RIR and both permanent plate families', async () => {
+    const source = await seedFullUser('fork-v9-source@test.dev');
+    const set = await db.set.findFirstOrThrow({where:{session:{userId:source.id}},orderBy:{id:'asc'}});
+    await db.set.update({where:{id:set.id},data:{rir:0.5}});
+    actAs(source.id);
+    const dump = await (await getBackup()).json();
+    dump.version = 9;
+    const target = await db.user.create({data:{email:'fork-v9-target@test.dev',passwordHash:'stub'}});
+    actAs(target.id);
+    expect((await postBackup(jsonReq({payload:dump,confirmReplace:true}))).status).toBe(200);
+    expect(await db.set.count({where:{rir:0.5,session:{userId:target.id}}})).toBe(1);
+    expect(await db.gymPlatePool.count({where:{gym:{userId:target.id},systemBarbellFamily:{not:null}}})).toBe(2);
+    expect(await db.set.findUnique({where:{id:set.id},select:{rir:true}})).toEqual({rir:0.5});
+  });
+
+  it('restores an original v18 gym lacking fork-only plate families and provisions them', async () => {
+    const source = await seedFullUser('upstream-v18-source@test.dev');
+    actAs(source.id);
+    const dump = await (await getBackup()).json();
+    dump.version = 18;
+    for (const gym of dump.gyms) {
+      delete gym.platePools;
+      gym.equipment = gym.equipment.filter((row:{systemBarbellFamily?:string})=>!row.systemBarbellFamily);
+    }
+    const target = await db.user.create({data:{email:'upstream-v18-target@test.dev',passwordHash:'stub'}});
+    actAs(target.id);
+    expect((await postBackup(jsonReq({payload:dump,confirmReplace:true}))).status).toBe(200);
+    expect(await db.gymPlatePool.count({where:{gym:{userId:target.id},systemBarbellFamily:{not:null}}})).toBe(2);
   });
 });

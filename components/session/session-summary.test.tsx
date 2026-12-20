@@ -1,8 +1,11 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import type { Exercise, ProgramExercise, Session } from '@/lib/prisma-client';
 import type { PendingSet } from '@/lib/indexeddb';
 import { SessionSummary, computeSessionPRs } from './session-summary';
+import { DistanceUnitProvider } from '@/components/shared/distance-unit-provider';
+import { cardioDistanceUnit } from '@/lib/cardio';
 
 const exo: Exercise = {
   id: 'e1',
@@ -16,6 +19,7 @@ const exo: Exercise = {
   equipmentType: 'BARBELL',
   catalogOrigin: null,
   loadProfile: {},
+  isFavorite: false,
   createdAt: new Date(),
 };
 
@@ -35,6 +39,14 @@ const pe: ProgramExercise & { exercise: Exercise } = {
   autoregulationMode: 'PRESERVE_RIR',
   fatigueRate: null,
   loadAdjustmentPct: null,
+  targetDurationSec: null,
+  targetDistanceM: null,
+  targetRpe: null,
+  targetHrMin: null,
+  targetHrMax: null,
+  targetSpeedKmh: null,
+  targetInclinePct: null,
+  targetResistanceLevel: null,
   exercise: exo,
 };
 
@@ -142,6 +154,32 @@ describe('SessionSummary PR section', () => {
   });
 });
 
+// Issue #429: a workout holding the same lift twice (5/3/1 BBB) shows each row
+// with its own block of sets, not both rows counting the shared pool.
+describe('SessionSummary repeated exercise blocks', () => {
+  it('counts each block against its own row', () => {
+    const bbb = { ...pe, id: 'pe-bbb', order: 2, targetSets: 5 };
+    render(
+      <SessionSummary
+        session={session}
+        sets={[
+          pendingSet({ localId: 'a', setNumber: 1, weight: 100, block: 0 }),
+          pendingSet({ localId: 'b', setNumber: 2, weight: 110, block: null }),
+          pendingSet({ localId: 'c', setNumber: 3, weight: 120, block: 0 }),
+          pendingSet({ localId: 'd', setNumber: 1, weight: 60, reps: 10, block: 1 }),
+        ]}
+        programExercises={[pe, bbb]}
+        unit="KG"
+        onBack={() => {}}
+        onFinish={() => {}}
+        finishing={false}
+      />,
+    );
+    expect(screen.getByText(/^3\/3 sets/)).toBeInTheDocument();
+    expect(screen.getByText(/^1\/5 sets/)).toBeInTheDocument();
+  });
+});
+
 // Issue #177: cardio recap shows derived pace and speed in the user's unit,
 // and omits them for a duration-only cardio set (no NaN/Infinity).
 const cardioExo: Exercise = { ...exo, id: 'c1', name: 'Running', category: 'CARDIO' };
@@ -181,19 +219,43 @@ describe('SessionSummary cardio pace/speed', () => {
     expect(screen.getByText(/30:00 · 5 km · 6:00 \/km · 10 km\/h/)).toBeTruthy();
   });
 
+  // Since issue #582 the session page resolves the distance unit from the
+  // profile (cardioDistanceUnit) and provides it: a pounds user without an
+  // explicit distance unit still reads miles, as before, and the distance now
+  // joins the pace and the speed.
   it('shows pace and speed in imperial when the unit is LB', () => {
     render(
-      <SessionSummary
-        session={session}
-        sets={[cardioSet({ localId: 'c' })]}
-        programExercises={[cardioPe]}
-        unit="LB"
-        onBack={() => {}}
-        onFinish={() => {}}
-        finishing={false}
-      />,
+      <DistanceUnitProvider unit={cardioDistanceUnit({ unit: 'LB', distanceUnit: null })}>
+        <SessionSummary
+          session={session}
+          sets={[cardioSet({ localId: 'c' })]}
+          programExercises={[cardioPe]}
+          unit="LB"
+          onBack={() => {}}
+          onFinish={() => {}}
+          finishing={false}
+        />
+      </DistanceUnitProvider>,
     );
     expect(screen.getByText(/9:39 \/mi · 6\.2 mph/)).toBeTruthy();
+    expect(screen.getByText(/30:00 · 3\.11 mi · 9:39 \/mi · 6\.2 mph/)).toBeTruthy();
+  });
+
+  it('follows an explicit distance unit over the weight unit (issue #582)', () => {
+    render(
+      <DistanceUnitProvider unit={cardioDistanceUnit({ unit: 'LB', distanceUnit: 'KM' })}>
+        <SessionSummary
+          session={session}
+          sets={[cardioSet({ localId: 'c' })]}
+          programExercises={[cardioPe]}
+          unit="LB"
+          onBack={() => {}}
+          onFinish={() => {}}
+          finishing={false}
+        />
+      </DistanceUnitProvider>,
+    );
+    expect(screen.getByText(/30:00 · 5 km · 6:00 \/km · 10 km\/h/)).toBeTruthy();
   });
 
   it('omits pace and speed for a duration-only cardio set', () => {

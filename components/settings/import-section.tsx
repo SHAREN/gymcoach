@@ -1,13 +1,13 @@
 'use client';
 
 import { useRef, useState } from 'react';
-import { useFormatter, useTranslations } from 'next-intl';
+import { useFormatter, useLocale, useTranslations } from 'next-intl';
 import { FileUp, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Label } from '@/components/ui/label';
-import { formatCardioSet } from '@/lib/cardio';
+import { formatCardioSet, type DistanceUnit } from '@/lib/cardio';
 import { FIT_MAX_BATCH } from '@/lib/schemas/import';
 import {
   Select,
@@ -17,6 +17,9 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { useExerciseName } from '@/components/shared/use-exercise-name';
+import { AppleHealthImport } from '@/components/settings/apple-health-import';
+import { StravaImport } from '@/components/settings/strava-import';
+import { cn } from '@/lib/utils';
 
 // Client-side mirror of the server cap (the server re-enforces it).
 const MAX_FILE_BYTES = 5 * 1024 * 1024;
@@ -65,6 +68,9 @@ interface Preview {
   // represented (no usable duration) and are skipped with a notice.
   cardioSets: number;
   cardioSkipped: number;
+  // Rest timer and note rows of a Strong export (issue #571), which are not
+  // sets. Only the Strong route sends it.
+  nonSetRowsSkipped?: number;
   errorCount: number;
   errors: LineError[];
 }
@@ -95,20 +101,32 @@ interface FitBatchPreview {
   skipped: number;
 }
 
-type ImportFormat = 'STRONG' | 'HEVY' | 'GYMCOACH' | 'TCX' | 'GPX' | 'FIT';
+type ImportFormat =
+  | 'STRONG'
+  | 'HEVY'
+  | 'GYMCOACH'
+  | 'TCX'
+  | 'GPX'
+  | 'FIT'
+  | 'APPLE_HEALTH'
+  | 'STRAVA';
 
 // Copy and endpoint per supported source app. Strong keeps its unit toggle
 // (its export follows the app's unit setting); Hevy always exports kg, so the
 // toggle is hidden for it. TCX (issue #152) and GPX (issue #204) are both
 // single-activity cardio files - they share the preview/confirm UI.
 // `source` names where the history comes from in the intro sentence.
+// Apple Health (issue #582) only borrows the title and the intro from here: its
+// file is streamed on the device by its own component, not posted whole. The
+// Strava archive (same issue) likewise: its component unzips it and feeds the
+// FIT, GPX and TCX endpoints.
 const FORMAT_META: Record<
   ImportFormat,
   {
     label: string;
     source: string;
     endpoint: string;
-    exportHint: string;
+    exportHint: 'strong' | 'hevy' | 'gymcoach' | 'tcx' | 'gpx' | 'fit' | 'appleHealth' | 'strava';
     hasUnitToggle: boolean;
     accept: string;
     fileKind: string;
@@ -118,7 +136,7 @@ const FORMAT_META: Record<
     label: 'Strong',
     source: 'the Strong app',
     endpoint: '/api/import/strong',
-    exportHint: 'export it as CSV (Settings, then Export data)',
+    exportHint: 'strong',
     hasUnitToggle: true,
     accept: '.csv,text/csv',
     fileKind: 'CSV',
@@ -127,7 +145,7 @@ const FORMAT_META: Record<
     label: 'Hevy',
     source: 'the Hevy app',
     endpoint: '/api/import/hevy',
-    exportHint: 'export it as CSV (Settings, then Export & Import Data)',
+    exportHint: 'hevy',
     hasUnitToggle: false,
     accept: '.csv,text/csv',
     fileKind: 'CSV',
@@ -136,8 +154,7 @@ const FORMAT_META: Record<
     label: 'GymCoach',
     source: 'a GymCoach history CSV',
     endpoint: '/api/import/gymcoach',
-    exportHint:
-      'use the CSV from the History page export, or any spreadsheet with the same columns (session_date, workout, exercise, set_number, external_load_kg, reps, ...)',
+    exportHint: 'gymcoach',
     hasUnitToggle: false,
     accept: '.csv,text/csv',
     fileKind: 'CSV',
@@ -146,8 +163,7 @@ const FORMAT_META: Record<
     label: 'TCX file',
     source: 'a TCX file',
     endpoint: '/api/import/tcx',
-    exportHint:
-      'export the activity as TCX from your watch platform (Garmin Connect, Polar Flow, ...) and it becomes one cardio session with duration, distance and heart rate',
+    exportHint: 'tcx',
     hasUnitToggle: false,
     accept: '.tcx,application/vnd.garmin.tcx+xml,application/xml,text/xml',
     fileKind: 'TCX',
@@ -156,8 +172,7 @@ const FORMAT_META: Record<
     label: 'GPX file',
     source: 'a GPX file',
     endpoint: '/api/import/gpx',
-    exportHint:
-      'export the route as GPX from Strava, Komoot or Apple Fitness and it becomes one cardio session with duration, distance and heart rate',
+    exportHint: 'gpx',
     hasUnitToggle: false,
     accept: '.gpx,application/gpx+xml,application/xml,text/xml',
     fileKind: 'GPX',
@@ -166,18 +181,37 @@ const FORMAT_META: Record<
     label: 'FIT file',
     source: 'a FIT file',
     endpoint: '/api/import/fit',
-    exportHint:
-      'export the activity as a FIT file from your Garmin (or other) watch and it becomes one cardio session with duration, distance and heart rate',
+    exportHint: 'fit',
     hasUnitToggle: false,
     accept: '.fit,application/vnd.ant.fit,application/octet-stream',
     fileKind: 'FIT',
+  },
+  APPLE_HEALTH: {
+    label: 'Apple Health',
+    source: 'an Apple Health export',
+    endpoint: '/api/import/apple-health',
+    exportHint: 'appleHealth',
+    hasUnitToggle: false,
+    accept: '.zip,.xml',
+    fileKind: 'ZIP',
+  },
+  STRAVA: {
+    label: 'Strava',
+    source: 'a Strava archive',
+    endpoint: '/api/import/fit',
+    exportHint: 'strava',
+    hasUnitToggle: false,
+    accept: '.zip',
+    fileKind: 'ZIP',
   },
 };
 
 // CSV import from another tracker (issues #100/#113): pick the source app and
 // the export file, dry-run preview (counts + per-line errors, nothing
 // written), then explicitly confirm.
-export function ImportSection() {
+// `distanceUnit`: the unit the activity previews read in (issue #582).
+export function ImportSection({ distanceUnit = 'km' }: { distanceUnit?: DistanceUnit } = {}) {
+  const locale = useLocale();
   const t = useTranslations('settings.imports');
   const common = useTranslations('common');
   const intl = useFormatter();
@@ -199,6 +233,10 @@ export function ImportSection() {
   const isTcx = format === 'TCX';
   const isGpx = format === 'GPX';
   const isFit = format === 'FIT';
+  const isAppleHealth = format === 'APPLE_HEALTH';
+  const isStrava = format === 'STRAVA';
+  // These two read their file on the device with their own component.
+  const hasOwnPicker = isAppleHealth || isStrava;
   // TCX, GPX and FIT are all single-activity cardio imports: same summary
   // shape, same preview/confirm UI. FIT is the only binary one (read as base64).
   const isCardioActivity = isTcx || isGpx || isFit;
@@ -392,12 +430,19 @@ export function ImportSection() {
         </h2>
         <p className="text-xs text-muted-foreground">
           {isCardioActivity
-            ? t('cardioDescription', { hint: meta.exportHint })
-            : t('appDescription', { app: meta.label, hint: meta.exportHint })}
+            ? t('cardioDescription', { hint: t(`exportHints.${meta.exportHint}`) })
+            : isAppleHealth
+              ? t('appleHealth.description', { hint: t('exportHints.appleHealth') })
+              : isStrava
+                ? t('strava.description', { hint: t('exportHints.strava') })
+                : t('appDescription', {
+                    app: meta.label,
+                    hint: t(`exportHints.${meta.exportHint}`),
+                  })}
         </p>
       </CardHeader>
       <CardContent className="flex flex-col gap-3">
-        <div className="flex items-end gap-2">
+        <div className={cn('flex items-end gap-2', locale === 'zh-CN' && 'flex-wrap')}>
           <div className="space-y-1">
             <Label htmlFor="import-format">{t('source')}</Label>
             <Select value={format} onValueChange={(v) => switchFormat(v as ImportFormat)}>
@@ -408,9 +453,11 @@ export function ImportSection() {
                 <SelectItem value="STRONG">Strong</SelectItem>
                 <SelectItem value="HEVY">Hevy</SelectItem>
                 <SelectItem value="GYMCOACH">GymCoach CSV</SelectItem>
-                <SelectItem value="TCX">TCX file</SelectItem>
-                <SelectItem value="GPX">GPX file</SelectItem>
-                <SelectItem value="FIT">FIT file</SelectItem>
+                <SelectItem value="TCX">{t('file', { format: 'TCX' })}</SelectItem>
+                <SelectItem value="GPX">{t('file', { format: 'GPX' })}</SelectItem>
+                <SelectItem value="FIT">{t('file', { format: 'FIT' })}</SelectItem>
+                <SelectItem value="APPLE_HEALTH">Apple Health</SelectItem>
+                <SelectItem value="STRAVA">Strava</SelectItem>
               </SelectContent>
             </Select>
           </div>
@@ -428,26 +475,34 @@ export function ImportSection() {
               </Select>
             </div>
           )}
-          <Button variant="outline" onClick={pickFile} disabled={busy} className="min-h-tap">
-            {busy ? <Loader2 className="size-4 animate-spin" /> : <FileUp className="size-4" />}
-            <span className="ml-2">
-              {isFit
-                ? t('chooseFitFiles')
-                : isCardioActivity
-                  ? t('chooseFile', { kind: meta.fileKind })
-                  : t('chooseFile', { kind: `${meta.label} ${meta.fileKind}` })}
-            </span>
-          </Button>
+          {!hasOwnPicker && (
+            <Button variant="outline" onClick={pickFile} disabled={busy} className="min-h-tap">
+              {busy ? <Loader2 className="size-4 animate-spin" /> : <FileUp className="size-4" />}
+              <span className="ml-2">
+                {isFit
+                  ? t('chooseFitFiles')
+                  : isCardioActivity
+                    ? t('chooseFile', { kind: meta.fileKind })
+                    : t('chooseFile', { kind: `${meta.label} ${meta.fileKind}` })}
+              </span>
+            </Button>
+          )}
         </div>
-        <input
-          ref={fileRef}
-          type="file"
-          accept={meta.accept}
-          // FIT supports importing a batch of activities at once (issue #253).
-          multiple={isFit}
-          className="hidden"
-          onChange={onFilePicked}
-        />
+        {isAppleHealth ? (
+          <AppleHealthImport />
+        ) : isStrava ? (
+          <StravaImport />
+        ) : (
+          <input
+            ref={fileRef}
+            type="file"
+            accept={meta.accept}
+            // FIT supports importing a batch of activities at once (issue #253).
+            multiple={isFit}
+            className="hidden"
+            onChange={onFilePicked}
+          />
+        )}
 
         {fitBatch && (
           <div className="rounded-md border p-3 text-sm" data-testid="import-preview">
@@ -469,7 +524,7 @@ export function ImportSection() {
                       hour: '2-digit',
                       minute: '2-digit',
                     })}{' '}
-                    · {formatCardioSet(a.durationSec!, a.distanceM ?? null)}
+                    · {formatCardioSet(a.durationSec!, a.distanceM ?? null, distanceUnit)}
                     {a.avgHr != null ? ` · avg HR ${a.avgHr} bpm` : ''}
                     {a.maxHr != null ? ` · max HR ${a.maxHr} bpm` : ''} logged as{' '}
                     {exerciseName(a.exerciseName ?? '')}
@@ -523,7 +578,7 @@ export function ImportSection() {
                 })}
               </li>
               <li>
-                {formatCardioSet(tcxPreview.durationSec, tcxPreview.distanceM)}
+                {formatCardioSet(tcxPreview.durationSec, tcxPreview.distanceM, distanceUnit)}
                 {tcxPreview.avgHr != null ? ` · avg HR ${tcxPreview.avgHr} bpm` : ''}
                 {tcxPreview.maxHr != null ? ` · max HR ${tcxPreview.maxHr} bpm` : ''}{' '}
                 {t('loggedAs', { name: exerciseName(tcxPreview.exerciseName) })}
@@ -565,6 +620,9 @@ export function ImportSection() {
               )}
               {preview.cardioSkipped > 0 && (
                 <li>{t('cardioSkipped', { count: preview.cardioSkipped })}</li>
+              )}
+              {(preview.nonSetRowsSkipped ?? 0) > 0 && (
+                <li>{t('nonSetRowsSkipped', { count: preview.nonSetRowsSkipped ?? 0 })}</li>
               )}
               {preview.existingSessionDates.length > 0 && (
                 <li className="text-amber-700 dark:text-amber-400">

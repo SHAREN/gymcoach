@@ -66,3 +66,9 @@ export function parseSetShorthand(input: string): ParsedSetShorthand | null {
 export function rpeToRir(rpe: number): number {
   return Math.min(5, Math.max(0, Math.round(10 - rpe)));
 }
+
+// Actual recorded sets (as opposed to program effort targets) support half
+// steps. Keep the existing whole-step rpeToRir for program editors.
+export function rpeToRecordedRir(rpe: number): number {
+  return Math.min(5, Math.max(0, Math.round((10 - rpe) * 2) / 2));
+}

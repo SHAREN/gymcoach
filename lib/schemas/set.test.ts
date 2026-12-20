@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import {
   historicalSetInputSchema,
+  setCreateSchema,
   setInputSchema,
+  setPatchSchema,
   setUpdateSchema,
   validateSetForCategory,
 } from './set';
@@ -91,6 +93,17 @@ describe('setInputSchema', () => {
   });
 });
 
+describe('setUpdateSchema', () => {
+  it('requires an explicit rir value so PATCH cannot clear it by omission', () => {
+    expect(setUpdateSchema.safeParse({ weight: 60, reps: 10 }).success).toBe(false);
+    expect(setUpdateSchema.parse({ weight: 60, reps: 10, rir: null })).toEqual({
+      weight: 60,
+      reps: 10,
+      rir: null,
+    });
+  });
+});
+
 describe('validateSetForCategory', () => {
   it('accepts a strength set without cardio fields on any strength category', () => {
     expect(validateSetForCategory('COMPOUND', {})).toBeNull();
@@ -159,5 +172,76 @@ describe('historical set correction schemas', () => {
         completedAt: '2026-09-01T00:00:00Z',
       }).success,
     ).toBe(false);
+  });
+});
+
+describe('amend schemas (issue #389)', () => {
+  const strength = { weight: 100, reps: 5, rir: 2 };
+
+  it('takes amend only as the literal true', () => {
+    const created = { exerciseId: 'ex1', setNumber: 1, ...strength };
+    expect(setCreateSchema.parse(created).amend).toBeUndefined();
+    expect(setCreateSchema.parse({ ...created, amend: true }).amend).toBe(true);
+    for (const amend of [false, 'true', 1, null]) {
+      expect(setCreateSchema.safeParse({ ...created, amend }).success).toBe(false);
+      expect(setPatchSchema.safeParse({ ...strength, amend }).success).toBe(false);
+    }
+  });
+
+  it('reads a body with a weight and reps as a strength edit, with an optional set type', () => {
+    expect(setPatchSchema.parse(strength)).toEqual(strength);
+    expect(
+      setPatchSchema.parse({ ...strength, isWarmup: true, isDropSet: false, amend: true }),
+    ).toEqual({ ...strength, isWarmup: true, isDropSet: false, amend: true });
+    expect(setPatchSchema.safeParse({ ...strength, isWarmup: 'yes' }).success).toBe(false);
+  });
+
+  it('reads a body without them as a cardio edit, under the cardio bounds', () => {
+    const parsed = setPatchSchema.parse({
+      durationSec: 1500,
+      distanceM: 5000,
+      avgHr: 150,
+      maxHr: null,
+      amend: true,
+    });
+    expect(parsed).toEqual({
+      durationSec: 1500,
+      distanceM: 5000,
+      avgHr: 150,
+      maxHr: null,
+      amend: true,
+    });
+    expect('weight' in parsed).toBe(false);
+    for (const body of [
+      { durationSec: 0 },
+      { durationSec: 86401 },
+      { durationSec: 600, distanceM: -1 },
+      { durationSec: 600, avgHr: 20 },
+      { durationSec: 600, maxHr: 300 },
+      { distanceM: 5000 },
+      {},
+    ]) {
+      expect(setPatchSchema.safeParse(body).success, JSON.stringify(body)).toBe(false);
+    }
+  });
+});
+
+describe('setCreateSchema clientKey (issue #496)', () => {
+  const created = { exerciseId: 'ex1', setNumber: 1, weight: 60, reps: 10 };
+
+  it('is optional, so a client that sends none works as before', () => {
+    expect(setCreateSchema.parse(created).clientKey).toBeUndefined();
+  });
+
+  it('accepts the local ids the offline queue generates', () => {
+    for (const clientKey of ['loc_0123456789abcdef', 'loc_k3j2h1g0lq8x9z', 'local-1']) {
+      expect(setCreateSchema.parse({ ...created, clientKey }).clientKey).toBe(clientKey);
+    }
+  });
+
+  it('refuses an empty, oversized, non-string or unexpected-character key', () => {
+    for (const clientKey of ['', 'x'.repeat(65), 42, null, 'a b', 'a/b', 'é']) {
+      expect(setCreateSchema.safeParse({ ...created, clientKey }).success).toBe(false);
+    }
   });
 });

@@ -1,7 +1,9 @@
+// @vitest-environment jsdom
 import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import type { ReturnRecommendation } from '@/lib/return-to-training';
 import { ReturnToTrainingNotice } from './return-to-training-notice';
+import { EffortScaleProvider } from '@/components/shared/effort-scale-provider';
 
 const recommendation: ReturnRecommendation = {
   mode: 'exercise-reintro',
@@ -21,7 +23,6 @@ const recommendation: ReturnRecommendation = {
   historySessionCount: 4,
   recentHistorySessionCount: 1,
   longTermHistorySessionCount: 3,
-  nonComparableHistorySessionCount: 0,
   historyBasis: 'recent-and-long-term',
   confidence: 'medium',
 };
@@ -38,6 +39,20 @@ describe('ReturnToTrainingNotice', () => {
       ),
     ).toBeInTheDocument();
     expect(screen.getByText('Sets today: 2. Target RIR: 3.')).toBeInTheDocument();
+    expect(screen.getByText(/^Record an honest RIR after the first set\./)).toBeInTheDocument();
     expect(screen.getByText('Conservative starting load: 60 kg.')).toBeInTheDocument();
+  });
+});
+
+describe('ReturnToTrainingNotice effort scale (issue #390)', () => {
+  it('states the effort target as RPE when the lifter uses RPE', () => {
+    render(
+      <EffortScaleProvider scale="RPE">
+        <ReturnToTrainingNotice recommendation={recommendation} unit="KG" usesBodyweight={false} />
+      </EffortScaleProvider>,
+    );
+    expect(screen.getByText('Sets today: 2. Target RPE: 7.')).toBeInTheDocument();
+    expect(screen.getByText(/^Record an honest RPE after the first set\./)).toBeInTheDocument();
+    expect(screen.queryByText(/honest RIR/)).not.toBeInTheDocument();
   });
 });

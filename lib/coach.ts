@@ -1,4 +1,5 @@
 import { db } from '@/lib/db';
+import type { DbClient } from '@/lib/db-transaction';
 import {
   applyBodyweight,
   best1RM,
@@ -23,7 +24,10 @@ import {
 } from '@/lib/deload';
 import { COACH_SYSTEM_PROMPT } from '@/lib/prompts/coach-system-prompt';
 import { exerciseRecords, type ExerciseRecord } from '@/lib/records';
-import { getLlmProvider } from '@/lib/llm';
+import { getLlmProvider, LlmError } from '@/lib/llm';
+import { stripLeadingReasoning } from '@/lib/llm/reasoning';
+import { blockIndexByRow, occurrenceCounts, rowBlockKey, setBlockKey } from '@/lib/exercise-blocks';
+import { coachCardioTarget } from '@/lib/cardio-target';
 import { normalizeCoachingProfile, type CoachingProfile } from '@/lib/schemas/coaching-profile';
 
 // ============================================================
@@ -125,6 +129,10 @@ interface ConditioningWeek {
   km: number;
   // Distinct sessions containing at least one cardio set.
   sessions: number;
+  // Average heart rate of the week's cardio in bpm (issue #561), weighted by
+  // duration over the sets that carry one (imported activities, or cardio
+  // logged with a heart rate). Omitted when none does.
+  avgHr?: number;
 }
 
 interface ConditioningSummary {
@@ -138,7 +146,9 @@ interface ConditioningSummary {
   // to a heavy lower-body day. Days without cardio are omitted (compact; a
   // zero-cardio week is an empty array), sorted ascending by date. Input
   // signal only; the output contract (the <adjustments> block) is unchanged.
-  days: Array<{ date: string; minutes: number; km: number }>;
+  // avgHr and maxHr (issue #561) are the intensity half of that signal, in
+  // bpm, each omitted when no cardio set of the day recorded it.
+  days: Array<{ date: string; minutes: number; km: number; avgHr?: number; maxHr?: number }>;
   // The weekly guideline the progress page tracks (150 min/week).
   weeklyTargetMin: number;
 }
@@ -187,7 +197,14 @@ export interface CurrentSessionContext {
       targetRIR: number;
       restSec: number;
     } | null;
-    // Sets logged so far in this session, in order.
+    // Which occurrence of the exercise this row is, 0-based in workout order,
+    // when the workout programs it more than once (5/3/1 Boring But Big does
+    // the main lift twice); null when the workout holds the exercise once.
+    // Two rows can therefore share an exerciseName and still be told apart,
+    // each carrying only its own sets. Additive input signal; the output
+    // contract is unchanged.
+    block: number | null;
+    // Sets logged so far in this session for this block, in order.
     setsLogged: Array<{
       setNumber: number;
       weight: number;
@@ -231,7 +248,13 @@ interface WeekSummary {
     notes: string | null;
     totalVolume: number;
     workingSetCount: number;
+    // Heart rate of an attached watch recording (issue #562), in bpm. Both
+    // keys are omitted when the session has none, so the payload of a lifter
+    // without heart rate is unchanged.
+    avgHr?: number;
+    maxHr?: number;
     exercises: Array<{
+      exerciseId: string;
       exerciseName: string;
       muscleGroup: string;
       sets: Array<{
@@ -242,6 +265,11 @@ interface WeekSummary {
         isWarmup: boolean;
         isDropSet: boolean;
         notes: string | null;
+        // Heart rate of the set read from the attached watch recording
+        // (issue #576), in bpm. Both keys are omitted when the set has none,
+        // so the payload of a session without it is unchanged.
+        avgHr?: number;
+        maxHr?: number;
       }>;
       bestE1RM: number;
       volume: number;
@@ -261,6 +289,22 @@ interface ProgramSummary {
       targetRepsMin: number;
       targetRepsMax: number;
       targetRIR: number;
+      // Cardio target (issue #558): present only on a cardio exercise the
+      // program prescribes by duration (and optionally distance). The strength
+      // targets above are then placeholders, not the plan.
+      targetDurationMin?: number;
+      targetDistanceKm?: number;
+      // Intensity of that target (slice 2): the planned effort on the 1 to 10
+      // RPE scale and the planned heart rate range in bpm (both or neither).
+      targetRpe?: number;
+      targetHrMinBpm?: number;
+      targetHrMaxBpm?: number;
+      // Machine settings of that target (slice 3): the speed to set in km/h,
+      // the incline in percent (negative for a decline) and the resistance
+      // level of the console, each present only when planned.
+      targetSpeedKmh?: number;
+      targetInclinePct?: number;
+      targetResistanceLevel?: number;
     }>;
   }>;
 }
@@ -274,7 +318,7 @@ interface ProgramSummary {
 // trained, so the coach sees the bests for the lifts the user actually works.
 const COACH_RECORDS_CAP = 20;
 
-export async function buildCoachPayload(userId: string): Promise<CoachPayload> {
+export async function buildCoachPayload(userId: string, client: DbClient = db): Promise<CoachPayload> {
   const now = new Date();
   const currentWeekStart = isoWeekStart(now);
   const previousWeekStart = new Date(currentWeekStart);
@@ -284,7 +328,7 @@ export async function buildCoachPayload(userId: string): Promise<CoachPayload> {
 
   // We fetch the bodyweight first (1 row, negligible) so we can pass it to
   // weekSummary, which depends on it to compute the effective volumes.
-  const user = await db.user.findUnique({
+  const user = await client.user.findUnique({
     where: { id: userId },
     select: {
       displayName: true,
@@ -311,14 +355,14 @@ export async function buildCoachPayload(userId: string): Promise<CoachPayload> {
     records,
     recentSets,
   ] = await Promise.all([
-    weekSummary(userId, currentWeekStart, addDays(currentWeekStart, 7), bodyweight),
-    weekSummary(userId, previousWeekStart, currentWeekStart, bodyweight),
-    fetchActiveProgram(userId),
-    fetchLatestReadiness(userId, now),
-    fetchGoalsSummary(userId, bodyweight),
-    fetchFatigueSummary(userId, bodyweight, now),
-    fetchRecordsSummary(userId, bodyweight),
-    db.set.findMany({
+    weekSummary(userId, currentWeekStart, addDays(currentWeekStart, 7), bodyweight, client),
+    weekSummary(userId, previousWeekStart, currentWeekStart, bodyweight, client),
+    fetchActiveProgram(userId, client),
+    fetchLatestReadiness(userId, now, client),
+    fetchGoalsSummary(userId, bodyweight, client),
+    fetchFatigueSummary(userId, bodyweight, now, client),
+    fetchRecordsSummary(userId, bodyweight, client),
+    client.set.findMany({
       where: {
         isWarmup: false,
         completedAt: { gte: eightWeeksAgo },
@@ -331,6 +375,8 @@ export async function buildCoachPayload(userId: string): Promise<CoachPayload> {
         isWarmup: true,
         durationSec: true,
         distanceM: true,
+        avgHr: true,
+        maxHr: true,
         sessionId: true,
         exerciseId: true,
         exercise: {
@@ -353,6 +399,7 @@ export async function buildCoachPayload(userId: string): Promise<CoachPayload> {
     recentSets.map((s) => ({
       durationSec: s.durationSec,
       distanceM: s.distanceM,
+      avgHr: s.avgHr,
       isWarmup: s.isWarmup,
       sessionId: s.sessionId,
       sessionStartedAt: s.session.startedAt,
@@ -366,6 +413,8 @@ export async function buildCoachPayload(userId: string): Promise<CoachPayload> {
     recentSets.map((s) => ({
       durationSec: s.durationSec,
       distanceM: s.distanceM,
+      avgHr: s.avgHr,
+      maxHr: s.maxHr,
       isWarmup: s.isWarmup,
       sessionStartedAt: s.session.startedAt,
     })),
@@ -376,6 +425,7 @@ export async function buildCoachPayload(userId: string): Promise<CoachPayload> {
       minutes: conditioningCurrent?.minutes ?? 0,
       km: conditioningCurrent?.distanceKm ?? 0,
       sessions: conditioningCurrent?.sessions ?? 0,
+      ...(conditioningCurrent?.avgHr != null ? { avgHr: conditioningCurrent.avgHr } : {}),
     },
     weekPrevious:
       conditioningPrev && conditioningPrev.sessions > 0
@@ -383,6 +433,7 @@ export async function buildCoachPayload(userId: string): Promise<CoachPayload> {
             minutes: conditioningPrev.minutes,
             km: conditioningPrev.distanceKm,
             sessions: conditioningPrev.sessions,
+            ...(conditioningPrev.avgHr != null ? { avgHr: conditioningPrev.avgHr } : {}),
           }
         : null,
     days: conditioningDays,
@@ -494,8 +545,9 @@ async function weekSummary(
   weekStart: Date,
   weekEndExclusive: Date,
   bodyweight: number | null,
+  client: DbClient,
 ): Promise<WeekSummary> {
-  const sessions = await db.session.findMany({
+  const sessions = await client.session.findMany({
     where: {
       userId,
       startedAt: { gte: weekStart, lt: weekEndExclusive },
@@ -520,6 +572,7 @@ async function weekSummary(
       const setsByExo = new Map<
         string,
         {
+          exerciseId: string;
           exerciseName: string;
           muscleGroup: string;
           usesBodyweight: boolean;
@@ -536,6 +589,7 @@ async function weekSummary(
         let entry = setsByExo.get(key);
         if (!entry) {
           entry = {
+            exerciseId: set.exerciseId,
             exerciseName: set.exercise.name,
             muscleGroup: set.exercise.muscleGroup,
             usesBodyweight: set.exercise.usesBodyweight,
@@ -551,6 +605,10 @@ async function weekSummary(
           isWarmup: set.isWarmup,
           isDropSet: set.isDropSet,
           notes: set.notes,
+          // The watch columns, never Set.avgHr / maxHr (a cardio set's own
+          // heart rate, which belongs to the conditioning block).
+          ...(set.watchAvgHr != null ? { avgHr: set.watchAvgHr } : {}),
+          ...(set.watchMaxHr != null ? { maxHr: set.watchMaxHr } : {}),
         });
       }
       const exercises = [...setsByExo.values()].map((e) => {
@@ -559,6 +617,7 @@ async function weekSummary(
           bodyweight,
         );
         return {
+          exerciseId: e.exerciseId,
           exerciseName: e.exerciseName,
           muscleGroup: e.muscleGroup,
           sets: e.sets,
@@ -582,13 +641,15 @@ async function weekSummary(
         totalVolume: sessionTotalVolume,
         workingSetCount: s.sets.filter((set) => !set.isWarmup && !isCardioSet(set)).length,
         exercises,
+        ...(s.avgHr != null ? { avgHr: s.avgHr } : {}),
+        ...(s.maxHr != null ? { maxHr: s.maxHr } : {}),
       };
     }),
   };
 }
 
-async function fetchActiveProgram(userId: string): Promise<ProgramSummary | null> {
-  const program = await db.program.findFirst({
+async function fetchActiveProgram(userId: string, client: DbClient): Promise<ProgramSummary | null> {
+  const program = await client.program.findFirst({
     where: { userId, isActive: true },
     include: {
       workouts: {
@@ -596,7 +657,7 @@ async function fetchActiveProgram(userId: string): Promise<ProgramSummary | null
         include: {
           exercises: {
             orderBy: { order: 'asc' },
-            include: { exercise: { select: { name: true } } },
+            include: { exercise: { select: { name: true, category: true } } },
           },
         },
       },
@@ -615,6 +676,7 @@ async function fetchActiveProgram(userId: string): Promise<ProgramSummary | null
         targetRepsMin: pe.targetRepsMin,
         targetRepsMax: pe.targetRepsMax,
         targetRIR: pe.targetRIR,
+        ...coachCardioTarget(pe.exercise, pe),
       })),
     })),
   };
@@ -626,8 +688,9 @@ async function fetchActiveProgram(userId: string): Promise<ProgramSummary | null
 async function fetchGoalsSummary(
   userId: string,
   bodyweight: number | null,
+  client: DbClient,
 ): Promise<GoalSummary[]> {
-  const goals = await db.exerciseGoal.findMany({
+  const goals = await client.exerciseGoal.findMany({
     where: { userId },
     orderBy: { createdAt: 'desc' },
     include: {
@@ -636,7 +699,7 @@ async function fetchGoalsSummary(
   });
   if (goals.length === 0) return [];
 
-  const sets = await db.set.findMany({
+  const sets = await client.set.findMany({
     where: {
       exerciseId: { in: goals.map((g) => g.exerciseId) },
       isWarmup: false,
@@ -682,8 +745,9 @@ async function fetchGoalsSummary(
 async function fetchRecordsSummary(
   userId: string,
   bodyweight: number | null,
+  client: DbClient,
 ): Promise<RecordSummary[]> {
-  const recordSetsRaw = await db.set.findMany({
+  const recordSetsRaw = await client.set.findMany({
     where: {
       isWarmup: false,
       session: { userId },
@@ -750,6 +814,7 @@ async function fetchFatigueSummary(
   now: Date,
   // deloadActive is derived from the user row in buildCoachPayload, so this
   // helper returns everything but that flag.
+  client: DbClient,
 ): Promise<Omit<FatigueSummary, 'deloadActive'>> {
   const since = new Date(now);
   since.setUTCHours(0, 0, 0, 0);
@@ -757,7 +822,7 @@ async function fetchFatigueSummary(
   const readinessSince = addDays(now, -DELOAD_READINESS_MAX_AGE_DAYS);
 
   const [sets, recentCheckins] = await Promise.all([
-    db.set.findMany({
+    client.set.findMany({
       where: {
         isWarmup: false,
         completedAt: { gte: since },
@@ -774,7 +839,7 @@ async function fetchFatigueSummary(
         session: { select: { startedAt: true } },
       },
     }),
-    db.readinessCheckin.findMany({
+    client.readinessCheckin.findMany({
       where: { userId, createdAt: { gte: readinessSince } },
       orderBy: { createdAt: 'desc' },
       take: DELOAD_READINESS_LOOKBACK,
@@ -830,9 +895,10 @@ async function fetchFatigueSummary(
 async function fetchLatestReadiness(
   userId: string,
   now: Date,
+  client: DbClient,
 ): Promise<ReadinessSummary | null> {
   const sevenDaysAgo = addDays(now, -7);
-  const checkin = await db.readinessCheckin.findFirst({
+  const checkin = await client.readinessCheckin.findFirst({
     where: { userId, createdAt: { gte: sevenDaysAgo } },
     orderBy: { createdAt: 'desc' },
   });
@@ -889,6 +955,15 @@ export async function buildCurrentSessionContext(
             },
           },
         },
+        // Freestyle sessions (issue #388) plan their exercises on the session.
+        exercises: {
+          orderBy: { order: 'asc' },
+          include: {
+            exercise: {
+              select: { id: true, name: true, muscleGroup: true, usesBodyweight: true },
+            },
+          },
+        },
         sets: {
           orderBy: [{ exerciseId: 'asc' }, { setNumber: 'asc' }],
           include: {
@@ -904,11 +979,25 @@ export async function buildCurrentSessionContext(
   if (!session) return null;
   const bodyweight = user?.bodyweight ?? null;
 
-  const setsByExercise = new Map<string, typeof session.sets>();
+  // Sets are pooled per block (issue #429), exactly as the live runner pools
+  // them (components/session/session-runner.tsx): the bare exerciseId for an
+  // exercise the workout holds once, one pool per occurrence for a
+  // deliberately repeated one. Before #475 both rows of a repeated lift were
+  // handed the same interleaved list, so the coach read a 5/3/1 workout's
+  // 5x10 back-off sets as more of the top set and could not tell the two
+  // targets apart.
+  // Without a workout the plan is the session's own list (issue #388): a
+  // freestyle exercise keeps its targets and shows before its first set.
+  const plannedExercises = session.workout?.exercises ?? session.exercises;
+  const rowBlocks = blockIndexByRow(plannedExercises);
+  const exerciseOccurrences = occurrenceCounts(plannedExercises);
+
+  const setsByBlockKey = new Map<string, typeof session.sets>();
   for (const s of session.sets) {
-    const arr = setsByExercise.get(s.exerciseId);
+    const key = setBlockKey(s, exerciseOccurrences);
+    const arr = setsByBlockKey.get(key);
     if (arr) arr.push(s);
-    else setsByExercise.set(s.exerciseId, [s]);
+    else setsByBlockKey.set(key, [s]);
   }
 
   const serializeSets = (sets: typeof session.sets, usesBodyweight: boolean) =>
@@ -924,13 +1013,15 @@ export async function buildCurrentSessionContext(
 
   // Planned exercises first, in workout order, then anything logged ad hoc.
   const exercises: CurrentSessionContext['exercises'] = [];
-  const covered = new Set<string>();
-  for (const pe of session.workout?.exercises ?? []) {
-    covered.add(pe.exerciseId);
+  const claimed = new Set<string>();
+  for (const pe of plannedExercises) {
+    const key = rowBlockKey(pe, rowBlocks);
+    claimed.add(key);
     exercises.push({
       exerciseName: pe.exercise.name,
       muscleGroup: pe.exercise.muscleGroup,
       usesBodyweight: pe.exercise.usesBodyweight,
+      block: rowBlocks.get(pe.id) ?? null,
       target: {
         targetSets: pe.targetSets,
         targetRepsMin: pe.targetRepsMin,
@@ -939,19 +1030,20 @@ export async function buildCurrentSessionContext(
         restSec: pe.restSec,
       },
       setsLogged: serializeSets(
-        setsByExercise.get(pe.exerciseId) ?? [],
+        setsByBlockKey.get(key) ?? [],
         pe.exercise.usesBodyweight,
       ),
     });
   }
-  for (const [exerciseId, sets] of setsByExercise) {
-    if (covered.has(exerciseId)) continue;
+  for (const [key, sets] of setsByBlockKey) {
+    if (claimed.has(key)) continue;
     const first = sets[0];
     if (!first) continue;
     exercises.push({
       exerciseName: first.exercise.name,
       muscleGroup: first.exercise.muscleGroup,
       usesBodyweight: first.exercise.usesBodyweight,
+      block: null,
       target: null,
       setsLogged: serializeSets(sets, first.exercise.usesBodyweight),
     });
@@ -998,8 +1090,8 @@ export interface CoachCompletion {
   promptText: string; // JSON payload sent, for auditing
 }
 
-// Builds the prompt and delegates to the active LLM provider (Anthropic SDK or
-// OpenRouter, selected via LLM_PROVIDER). Provider errors surface as LlmError,
+// Builds the prompt and delegates to the active LLM provider (selected via
+// LLM_PROVIDER). Provider errors surface as LlmError,
 // which the API route maps to an HTTP status.
 export async function callCoach(payload: CoachPayload): Promise<CoachCompletion> {
   const provider = getLlmProvider();
@@ -1012,5 +1104,13 @@ export async function callCoach(payload: CoachPayload): Promise<CoachCompletion>
     maxTokens: 8000,
   });
 
-  return { markdown: text, modelUsed, promptText: userMessage };
+  // A reasoning model may open its answer with a <think> block: it is not part
+  // of the debrief and must not be stored or shown. Nothing after it (or a
+  // block that never closes) is an empty answer, as the providers report one.
+  const markdown = stripLeadingReasoning(text);
+  if (!markdown.trim()) {
+    throw new LlmError(502, 'Empty response from the coach.', 'invalid_output', { rule: 'empty' });
+  }
+
+  return { markdown, modelUsed, promptText: userMessage };
 }

@@ -29,6 +29,8 @@ const COVERED_ELSEWHERE: Record<string, string> = {
   'app/api/measurements/[id]/route.ts': 'tests/integration/measurements-route.test.ts',
   'app/api/gym-equipment/[id]/route.ts': 'tests/integration/gym-equipment-api.test.ts',
   'app/api/gym-equipment/[id]/image/route.ts': 'tests/integration/gym-equipment-api.test.ts',
+  'app/api/gym-equipment/[id]/weights/route.ts':
+    'tests/integration/gym-equipment-weights-api.test.ts',
   'app/api/gyms/[id]/equipment/route.ts': 'tests/integration/gym-equipment-api.test.ts',
   'app/api/gyms/[id]/plate-pools/route.ts': 'tests/integration/gym-system-profiles.test.ts',
   'app/api/gym-plate-pools/[id]/route.ts': 'tests/integration/gym-system-profiles.test.ts',
@@ -44,6 +46,24 @@ const COVERED_ELSEWHERE: Record<string, string> = {
   'app/api/sessions/[id]/historical-sets/route.ts': 'tests/integration/history-set-editor.test.ts',
   'app/api/program-exercises/[id]/superset/route.ts': 'tests/integration/superset-route.test.ts',
   'app/api/goals/route.ts': 'tests/integration/goals-route.test.ts',
+  'app/api/programs/[id]/duplicate/route.ts': 'tests/integration/program-copy.test.ts',
+  'app/api/workouts/[id]/duplicate/route.ts': 'tests/integration/program-copy.test.ts',
+  // Also body-addressed: the target programId is checked there too.
+  'app/api/sessions/[id]/save-as-workout/route.ts': 'tests/integration/program-copy.test.ts',
+  // Freestyle list (issue #388). Also body-addressed: the exerciseId is checked there too.
+  'app/api/sessions/[id]/exercises/route.ts': 'tests/integration/freestyle-session.test.ts',
+  'app/api/sessions/[id]/exercises/[rowId]/route.ts':
+    'tests/integration/freestyle-session.test.ts',
+  // Attach a watch file (issue #562): stranger and unknown ids are 404 there.
+  'app/api/sessions/[id]/watch-file/route.ts': 'tests/integration/session-watch-file.test.ts',
+  // Log a past workout (issue #389): a stranger's workoutId is 404 there.
+  'app/api/sessions/past/route.ts': 'tests/integration/session-edit.test.ts',
+  // MCP write audit of one connection (issue #331): a stranger's token is 404 there.
+  'app/api/mcp-tokens/[id]/audit/route.ts': 'tests/integration/mcp-write-audit.test.ts',
+  // Plan today's session (issue #539): a stranger's gymId is 404 there.
+  'app/api/coach/today/route.ts': 'tests/integration/coach-today-route.test.ts',
+  // Start a drafted session (issue #611): a stranger's gymId is 404 there.
+  'app/api/coach/today/start/route.ts': 'tests/integration/coach-today-route.test.ts',
 };
 
 // Routes that take a resource id in the request body AND are not already
@@ -54,10 +74,13 @@ const COVERED_ELSEWHERE: Record<string, string> = {
 // in its payload; the ratchet cannot infer these.
 const BODY_ADDRESSED_ROUTES: string[] = [
   'app/api/sessions/route.ts', // workoutId
+  'app/api/sessions/past/route.ts', // workoutId, gymId
   'app/api/goals/route.ts', // exerciseId
   'app/api/sets/parse/route.ts', // exerciseId
   'app/api/coach/chat/route.ts', // conversationId
   'app/api/gyms/route.ts', // exerciseConfigs[].exerciseId
+  'app/api/coach/today/route.ts', // gymId
+  'app/api/coach/today/start/route.ts', // gymId
 ];
 
 function findParameterizedRoutes(dir: string): string[] {

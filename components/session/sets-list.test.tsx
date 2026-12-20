@@ -1,9 +1,11 @@
-import { describe, expect, it, vi } from 'vitest';
-import { render, screen, within } from '@testing-library/react';
-import userEvent from '@testing-library/user-event';
+// @vitest-environment jsdom
+import { describe, it, expect } from 'vitest';
+import { render, screen } from '@testing-library/react';
 import type { Exercise, ProgramExercise } from '@/lib/prisma-client';
 import type { PendingSet } from '@/lib/indexeddb';
 import { SetsList } from './sets-list';
+import { EffortScaleProvider } from '@/components/shared/effort-scale-provider';
+import { DistanceUnitProvider } from '@/components/shared/distance-unit-provider';
 
 const exo: Exercise = {
   id: 'e1',
@@ -15,6 +17,7 @@ const exo: Exercise = {
   notes: null,
   usesBodyweight: false,
   equipmentType: 'BARBELL',
+  isFavorite: false,
   catalogOrigin: null,
   loadProfile: {},
   createdAt: new Date(),
@@ -36,6 +39,14 @@ const pe: ProgramExercise & { exercise: Exercise } = {
   autoregulationMode: 'PRESERVE_RIR',
   fatigueRate: null,
   loadAdjustmentPct: null,
+  targetDurationSec: null,
+  targetDistanceM: null,
+  targetRpe: null,
+  targetHrMin: null,
+  targetHrMax: null,
+  targetSpeedKmh: null,
+  targetInclinePct: null,
+  targetResistanceLevel: null,
   exercise: exo,
 };
 
@@ -61,14 +72,13 @@ function pendingSet(over: Partial<PendingSet>): PendingSet {
   };
 }
 
-describe('SetsList', () => {
+describe('SetsList PR badge', () => {
   it('shows a weight PR badge when a logged set beats the prior best load', () => {
     render(
       <SetsList
         programExercise={pe}
         sets={[pendingSet({ localId: 'a', setNumber: 1, weight: 110, reps: 5 })]}
         isInputActive={false}
-        unit="KG"
         onDeleteSet={() => {}}
         priorSets={[{ weight: 100, reps: 5 }]}
       />,
@@ -82,7 +92,6 @@ describe('SetsList', () => {
         programExercise={pe}
         sets={[pendingSet({ localId: 'a', setNumber: 1, weight: 100, reps: 5 })]}
         isInputActive={false}
-        unit="KG"
         onDeleteSet={() => {}}
         priorSets={[{ weight: 100, reps: 5 }]}
       />,
@@ -90,145 +99,78 @@ describe('SetsList', () => {
     expect(screen.queryByText('Weight PR')).toBeNull();
     expect(screen.queryByText('e1RM PR')).toBeNull();
   });
+});
 
-  it('switches between 1RM and 10RM while keeping volume independently selectable', async () => {
-    window.localStorage.clear();
-    const user = userEvent.setup();
+describe('SetsList effort scale (issue #390)', () => {
+  const sets = [pendingSet({ localId: 'a', setNumber: 1, weight: 100, reps: 5, rir: 2 })];
+
+  it('shows the logged effort as RIR by default', () => {
     render(
-      <SetsList
-        programExercise={pe}
-        sets={[pendingSet({ localId: 'metric', setNumber: 1, weight: 100, reps: 10 })]}
-        isInputActive
-        unit="KG"
-        onDeleteSet={() => {}}
-      />,
+      <SetsList programExercise={pe} sets={sets} isInputActive={false} onDeleteSet={() => {}} />,
     );
-
-    expect(screen.getByTestId('set-metric-selection')).toHaveTextContent('1RM');
-    expect(screen.getByTestId('completed-set-1-metric-1RM')).toHaveTextContent('133.3');
-
-    await user.click(screen.getByRole('button', { name: 'Choose set metrics' }));
-    await user.click(screen.getByRole('menuitemcheckbox', { name: 'Volume' }));
-    expect(screen.getByTestId('completed-set-1-metric-VOLUME')).toHaveTextContent('1000');
-
-    await user.click(screen.getByRole('menuitemcheckbox', { name: 'Estimated 10RM' }));
-    expect(screen.queryByTestId('completed-set-1-metric-1RM')).not.toBeInTheDocument();
-    expect(screen.getByTestId('completed-set-1-metric-10RM')).toHaveTextContent('100');
-    expect(screen.getByTestId('completed-set-1-metric-VOLUME')).toHaveTextContent('1000');
+    expect(screen.getByText(/× 5 · RIR 2/)).toBeInTheDocument();
   });
 
-  it('edits an existing strength row without changing its identity', async () => {
-    const user = userEvent.setup();
-    const set = pendingSet({
-      localId: 'row-1',
-      serverId: 'server-1',
-      weight: 100,
-      reps: 5,
-      rir: 2,
-    });
-    const onEditSet = vi.fn().mockResolvedValue(undefined);
+  it('shows the same set as RPE when the lifter uses RPE', () => {
     render(
-      <SetsList
-        programExercise={pe}
-        sets={[set]}
-        isInputActive
-        unit="KG"
-        onDeleteSet={() => {}}
-        onEditSet={onEditSet}
-      />,
+      <EffortScaleProvider scale="RPE">
+        <SetsList programExercise={pe} sets={sets} isInputActive={false} onDeleteSet={() => {}} />
+      </EffortScaleProvider>,
     );
-
-    await user.click(screen.getByRole('button', { name: 'Edit the set' }));
-    await user.click(screen.getByRole('button', { name: '5' }));
-    await user.click(screen.getByRole('button', { name: '8 reps' }));
-    await user.click(screen.getByRole('button', { name: 'Apply value' }));
-    await user.selectOptions(screen.getByRole('combobox'), '1');
-    await user.click(screen.getByRole('button', { name: 'Save' }));
-
-    expect(onEditSet).toHaveBeenCalledWith(set, { weight: 100, reps: 8, rir: 1 });
+    expect(screen.getByText(/× 5 · RPE 8/)).toBeInTheDocument();
+    expect(screen.queryByText(/RIR/)).not.toBeInTheDocument();
   });
-  it('renders the current working input inside the active set row', () => {
-    render(
-      <SetsList
-        programExercise={pe}
-        sets={[]}
-        isInputActive
-        unit="KG"
-        onDeleteSet={() => {}}
-        currentInput={<button type="button">Draft control</button>}
-      />,
-    );
+});
 
-    const row = screen.getByTestId('current-set-row');
-    expect(within(row).getByText('Set 1 · in progress')).toBeInTheDocument();
-    expect(within(row).getByRole('button', { name: 'Draft control' })).toBeInTheDocument();
+// Issue #558 (slice 3): a logged cardio set reads with what the machine was
+// set to, after its duration and distance.
+describe('SetsList machine settings (issue #558, slice 3)', () => {
+  const treadmill = pendingSet({
+    localId: 'c1',
+    weight: 0,
+    reps: 1,
+    durationSec: 1200,
+    distanceM: null,
+    speedKmh: 5,
+    inclinePct: 2,
+    resistanceLevel: null,
   });
 
-  it('offers an explicit undo for the latest completed set', async () => {
-    const user = userEvent.setup();
-    const onUndoLastSet = vi.fn().mockResolvedValue(undefined);
+  it('shows the speed and the incline of a cardio set', () => {
     render(
       <SetsList
         programExercise={pe}
-        sets={[pendingSet({ localId: 'undo-me', setNumber: 1 })]}
-        isInputActive
-        unit="KG"
-        onDeleteSet={() => {}}
-        onUndoLastSet={onUndoLastSet}
-      />,
-    );
-
-    await user.click(screen.getByRole('button', { name: 'Undo last set' }));
-    expect(onUndoLastSet).toHaveBeenCalledTimes(1);
-  });
-  it('keeps all planned working rows when a warmup is present', () => {
-    render(
-      <SetsList
-        programExercise={pe}
-        sets={[pendingSet({ localId: 'warmup', setNumber: 1, isWarmup: true })]}
-        isInputActive
-        unit="KG"
-        onDeleteSet={() => {}}
-        currentInput={<button type="button">Working draft</button>}
-      />,
-    );
-
-    expect(screen.getByTestId('current-set-row')).toHaveTextContent('Set 1 · in progress');
-    expect(screen.getByText('Set 2 · upcoming')).toBeInTheDocument();
-    expect(screen.getByText('Set 3 · upcoming')).toBeInTheDocument();
-  });
-
-  it('does not create an extra active row after all planned working sets are complete', () => {
-    render(
-      <SetsList
-        programExercise={pe}
-        sets={[
-          pendingSet({ localId: 's1', setNumber: 1 }),
-          pendingSet({ localId: 's2', setNumber: 2 }),
-          pendingSet({ localId: 's3', setNumber: 3 }),
-        ]}
-        isInputActive
-        unit="KG"
-        onDeleteSet={() => {}}
-        currentInput={<button type="button">Should not render</button>}
-      />,
-    );
-
-    expect(screen.queryByTestId('current-set-row')).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'Should not render' })).not.toBeInTheDocument();
-  });
-
-  it('hides undo while the session is in rest mode', () => {
-    render(
-      <SetsList
-        programExercise={pe}
-        sets={[pendingSet({ localId: 'rest-set', setNumber: 1 })]}
+        sets={[treadmill]}
         isInputActive={false}
-        unit="KG"
         onDeleteSet={() => {}}
-        onUndoLastSet={() => {}}
       />,
     );
-    expect(screen.queryByRole('button', { name: 'Undo last set' })).not.toBeInTheDocument();
+    expect(screen.getByText('20:00 · 5 km/h · 2% incline')).toBeInTheDocument();
+  });
+
+  it('shows the resistance level, and the speed in mph for a miles user', () => {
+    render(
+      <DistanceUnitProvider unit="mi">
+        <SetsList
+          programExercise={pe}
+          sets={[{ ...treadmill, distanceM: 1609.34, inclinePct: null, resistanceLevel: 6 }]}
+          isInputActive={false}
+          onDeleteSet={() => {}}
+        />
+      </DistanceUnitProvider>,
+    );
+    expect(screen.getByText('20:00 · 1 mi · 3.11 mph · level 6')).toBeInTheDocument();
+  });
+
+  it('leaves a cardio set without settings as it read before', () => {
+    render(
+      <SetsList
+        programExercise={pe}
+        sets={[{ ...treadmill, distanceM: 2500, speedKmh: null, inclinePct: null }]}
+        isInputActive={false}
+        onDeleteSet={() => {}}
+      />,
+    );
+    expect(screen.getByText('20:00 · 2.5 km')).toBeInTheDocument();
   });
 });

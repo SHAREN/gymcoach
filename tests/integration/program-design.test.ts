@@ -156,7 +156,7 @@ describe('program revision lineage', () => {
       data: { userId: user.id, name: 'Current block', phase: 'base', isActive: true },
     });
 
-    const revisionId = await buildProgramFromGenerated(user.id, draft, {
+    const revisionId = await buildProgramFromGenerated(user.id, draft, db, {
       sourceProgramId: source.id,
       methodologyVersion: PROGRAM_DESIGN_CONTRACT_VERSION,
     });
@@ -185,7 +185,7 @@ describe('program revision lineage', () => {
     const before = await db.program.count({ where: { userId: other.id } });
 
     await expect(
-      buildProgramFromGenerated(other.id, draft, {
+      buildProgramFromGenerated(other.id, draft, db, {
         sourceProgramId: source.id,
         methodologyVersion: PROGRAM_DESIGN_CONTRACT_VERSION,
       }),

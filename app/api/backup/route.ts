@@ -9,12 +9,16 @@ import {
   EquipmentType,
   MessageRole,
   MuscleGroup,
+  ProgramKind,
   Sex,
   TrainingGoal,
   WeightUnit,
+  DistanceUnitPreference,
+  EffortScale,
 } from '@/lib/prisma-client';
 import { db } from '@/lib/db';
 import { ApiError, handleApiError, parseJsonBody, requireApiUserId } from '@/lib/api';
+import { MAX_EXERCISE_BLOCK } from '@/lib/exercise-blocks';
 import {
   AVG_HR_MAX,
   AVG_HR_MIN,
@@ -23,6 +27,19 @@ import {
   MAX_HR_MAX,
   MAX_HR_MIN,
 } from '@/lib/cardio';
+import {
+  TARGET_HR_MAX,
+  TARGET_HR_MIN,
+  TARGET_RPE_MAX,
+  TARGET_RPE_MIN,
+  targetHeartRateRange,
+} from '@/lib/cardio-target';
+import {
+  MACHINE_RESISTANCE_MAX,
+  MACHINE_RESISTANCE_MIN,
+  MACHINE_SPEED_KMH_MAX,
+} from '@/lib/cardio-machine';
+import { machineInclinePctSchema } from '@/lib/schemas/cardio-machine';
 import { MAX_SUPERSET_GROUP, MIN_SUPERSET_GROUP } from '@/lib/supersets';
 import { sorenessSchema } from '@/lib/schemas/readiness';
 import { coachingProfileSchema, normalizeCoachingProfile } from '@/lib/schemas/coaching-profile';
@@ -32,6 +49,11 @@ import {
 } from '@/lib/schemas/exercise-load-profile';
 import { deriveBackupExerciseClassification } from '@/lib/exercise-classification';
 import { SYSTEM_EXERCISE_CATALOG_ORIGIN } from '@/lib/exercise-catalog';
+import {
+  sessionAvgHrSchema,
+  sessionHrTrackSchema,
+  sessionMaxHrSchema,
+} from '@/lib/schemas/watch-file';
 import { gymWeightListSchema } from '@/lib/schemas/gym';
 import {
   GYM_EQUIPMENT_IMAGE_MIME_TYPES,
@@ -39,6 +61,7 @@ import {
   decodeGymEquipmentImage,
 } from '@/lib/gym-equipment';
 import { initializeOwnedGymSystemProfiles } from '@/lib/gym-system-profiles';
+import { IMPORT_KEY_PATTERN, MCP_IMPORT_KEY_MAX_CHARS } from '@/lib/mcp/limits';
 
 // ============================================================
 // Backup / Import JSON (LOT 11, completed by issue #168)
@@ -53,13 +76,32 @@ import { initializeOwnedGymSystemProfiles } from '@/lib/gym-system-profiles';
 // import below, bump VERSION, and keep older versions importable.
 //
 // Exported models and fields:
-// - User: profile fields (displayName, bodyweight, sex, heightCm, goal,
-//   weeklyFrequency, unit, deloadUntil). email/createdAt ride along for
+// - User: profile fields (displayName, bodyweight, bodyweightGoalKg, sex,
+//   heightCm, goal, weeklyFrequency, unit, distanceUnit (v14, issue #582),
+//   effortScale, deloadUntil). email/createdAt ride along for
 //   reference but are NEVER imported (they identify the importing account).
 // - Exercise: name, muscleGroup, category, defaultRestSec, notes,
-//   usesBodyweight.
-// - Program / Workout / ProgramExercise: all user content incl supersetGroup.
-// - Session / Set: all user content incl durationSec, distanceM, avgHr.
+//   usesBodyweight, equipmentType, isFavorite.
+// - Program / Workout / ProgramExercise: all user content incl supersetGroup
+//   and the cardio target (v12, issue #558: targetDurationSec, targetDistanceM;
+//   v15, slice 2: targetRpe, targetHrMin, targetHrMax; v16, slice 3:
+//   targetSpeedKmh, targetInclinePct, targetResistanceLevel).
+// - Session / Set: all user content incl durationSec, distanceM, avgHr, block
+//   and the machine settings of a cardio set (v16, issue #558 slice 3:
+//   speedKmh, inclinePct, resistanceLevel).
+// - Session.freestyle and SessionExercise (v10, issue #388): the marker and
+//   the exercise list of a freestyle session, re-linked to the exercise by name.
+// - Session.avgHr / maxHr / hrTrack (v11, issue #562): the heart rate of an
+//   attached watch recording.
+// - Set.watchAvgHr / watchMaxHr (v13, issue #576): the heart rate of a set
+//   read from that recording.
+// - Session.importKey (v17, issue #632): the key of a session an agent logged
+//   through MCP log_session, so a retried import after a restore returns the
+//   restored session instead of writing a duplicate.
+// - Program.kind and Workout.draftId (v18, issue #611): the marker of the
+//   "Plan today for me" generated sessions program and the draft id of each
+//   workout its Start step saved, so a restore keeps that program found by
+//   its marker and its generated workouts prunable.
 // - Saved Gym profiles plus physical GymEquipment, equipment-to-exercise links,
 //   and uploaded/external equipment images.
 // - CoachSession, ExerciseGoal, BodyweightEntry, ReadinessCheckin,
@@ -72,7 +114,16 @@ import { initializeOwnedGymSystemProfiles } from '@/lib/gym-system-profiles';
 // - Program.createdAt / Program.updatedAt and Exercise.createdAt (server-side
 //   bookkeeping with no user-facing meaning; reset to the import time).
 
-const VERSION = 9;
+const VERSION = 19;
+
+
+// Both projects used version 9 independently. The fork always exported
+// platePools in that version; upstream never did through version 18.
+// The combined v19 expects permanent system profiles for every saved gym.
+function hasExplicitSystemProfiles(version: number, gym: { platePools?: unknown }): boolean {
+  return version >= 19 || (version === 9 && gym.platePools !== undefined);
+}
+
 
 // Hard cap on the import body size, enforced while reading the stream (the
 // Content-Length header is attacker-controlled). Generous: a decade of daily
@@ -115,6 +166,7 @@ export async function GET() {
           createdAt: true,
           displayName: true,
           bodyweight: true,
+          bodyweightGoalKg: true,
           sex: true,
           heightCm: true,
           goal: true,
@@ -123,6 +175,8 @@ export async function GET() {
           coachingProfile: true,
           coachingProfileUpdatedAt: true,
           unit: true,
+          distanceUnit: true,
+          effortScale: true,
           deloadUntil: true,
           activeGymId: true,
         },
@@ -151,6 +205,7 @@ export async function GET() {
             orderBy: [{ exerciseId: 'asc' }, { setNumber: 'asc' }],
             include: { gymEquipment: { select: { name: true } } },
           },
+          exercises: { orderBy: { order: 'asc' } },
         },
       }),
       db.coachSession.findMany({ where: { userId }, orderBy: { createdAt: 'asc' } }),
@@ -207,6 +262,8 @@ export async function GET() {
       profile: {
         displayName: user.displayName,
         bodyweight: user.bodyweight,
+        // New in v6 (issue #398); absent from older backups.
+        bodyweightGoalKg: user.bodyweightGoalKg,
         sex: user.sex,
         heightCm: user.heightCm,
         goal: user.goal,
@@ -217,6 +274,10 @@ export async function GET() {
           user.coachingProfileUpdatedAt,
         ),
         unit: user.unit,
+        // New in v14 (issue #582); absent from older backups. null = automatic.
+        distanceUnit: user.distanceUnit,
+        // New in v9 (issue #390); absent from older backups.
+        effortScale: user.effortScale,
         deloadUntil: user.deloadUntil?.toISOString() ?? null,
         activeGymName: gyms.find((gym) => gym.id === user.activeGymId)?.name ?? null,
       },
@@ -230,6 +291,8 @@ export async function GET() {
         equipmentType: e.equipmentType,
         catalogOrigin: e.catalogOrigin,
         loadProfile: normalizeExerciseLoadProfile(e.loadProfile, e.muscleGroup),
+        // New in v7 (issue #404); absent from older backups.
+        isFavorite: e.isFavorite,
       })),
       gyms: gyms.map((gym) => ({
         name: gym.name,
@@ -284,10 +347,16 @@ export async function GET() {
           ? programs.findIndex((candidate) => candidate.id === p.parentProgramId)
           : null,
         methodologyVersion: p.methodologyVersion,
+        // New in v18 (issue #611): STANDARD, or GENERATED_SESSIONS for the
+        // program "Plan today for me" saves its sessions in.
+        kind: p.kind,
         workouts: p.workouts.map((w) => ({
           name: w.name,
           dayOfWeek: w.dayOfWeek,
           order: w.order,
+          // New in v18 (issue #611): the draft id of a workout saved by the
+          // Plan today Start step; null on every other workout.
+          draftId: w.draftId,
           exercises: w.exercises.map((pe) => ({
             exerciseName: pe.exercise.name,
             order: pe.order,
@@ -302,6 +371,18 @@ export async function GET() {
             tempo: pe.tempo,
             notes: pe.notes,
             supersetGroup: pe.supersetGroup,
+            // New in v12 (issue #558): the cardio target of a CARDIO
+            // exercise; null on every other row and absent from older backups.
+            targetDurationSec: pe.targetDurationSec,
+            targetDistanceM: pe.targetDistanceM,
+            // New in v15 (issue #558, slice 2): the intensity of that target.
+            targetRpe: pe.targetRpe,
+            targetHrMin: pe.targetHrMin,
+            targetHrMax: pe.targetHrMax,
+            // New in v16 (issue #558, slice 3): the machine settings of it.
+            targetSpeedKmh: pe.targetSpeedKmh,
+            targetInclinePct: pe.targetInclinePct,
+            targetResistanceLevel: pe.targetResistanceLevel,
           })),
         })),
       })),
@@ -313,6 +394,34 @@ export async function GET() {
         finishedAt: s.finishedAt?.toISOString() ?? null,
         notes: s.notes,
         gymName: gyms.find((gym) => gym.id === s.gymId)?.name ?? null,
+        // New in v10 (issue #388): the freestyle marker and the list of a
+        // freestyle session (empty for a session run from a workout); both
+        // absent from older backups.
+        freestyle: s.freestyle,
+        // New in v11 (issue #562): heart rate of an attached watch recording
+        // (null without one); absent from older backups.
+        avgHr: s.avgHr,
+        maxHr: s.maxHr,
+        hrTrack: s.hrTrack,
+        // New in v17 (issue #632): the MCP log_session key (null for a
+        // session logged any other way); absent from older backups.
+        importKey: s.importKey,
+        exercises: s.exercises.flatMap((row) => {
+          const exerciseName = exercises.find((e) => e.id === row.exerciseId)?.name;
+          return exerciseName
+            ? [
+                {
+                  exerciseName,
+                  order: row.order,
+                  targetSets: row.targetSets,
+                  targetRepsMin: row.targetRepsMin,
+                  targetRepsMax: row.targetRepsMax,
+                  targetRIR: row.targetRIR,
+                  restSec: row.restSec,
+                },
+              ]
+            : [];
+        }),
         sets: s.sets.map((set) => ({
           exerciseName: exercises.find((e) => e.id === set.exerciseId)?.name ?? null,
           gymEquipmentName: set.gymEquipment?.name ?? null,
@@ -326,9 +435,19 @@ export async function GET() {
           distanceM: set.distanceM,
           avgHr: set.avgHr,
           maxHr: set.maxHr,
+          // New in v16 (issue #558, slice 3): the machine settings a cardio
+          // set was logged with; absent from older backups.
+          speedKmh: set.speedKmh,
+          inclinePct: set.inclinePct,
+          resistanceLevel: set.resistanceLevel,
+          // New in v13 (issue #576); absent from older backups.
+          watchAvgHr: set.watchAvgHr,
+          watchMaxHr: set.watchMaxHr,
           notes: set.notes,
           isWarmup: set.isWarmup,
           isDropSet: set.isDropSet,
+          // New in v8 (issue #429); absent from older backups.
+          block: set.block,
           completedAt: set.completedAt.toISOString(),
         })),
       })),
@@ -435,6 +554,8 @@ const importSchema = z.object({
         // v8: server-owned catalog provenance and versioned load profile.
         catalogOrigin: z.literal(SYSTEM_EXERCISE_CATALOG_ORIGIN).nullable().optional(),
         loadProfile: exerciseLoadProfileSchema.optional(),
+        // v7; absent in older backups.
+        isFavorite: z.boolean().optional(),
       }),
     )
     .max(2000),
@@ -450,12 +571,17 @@ const importSchema = z.object({
         // v7: positional lineage reference so duplicate program names remain safe.
         parentProgramIndex: z.number().int().min(0).max(199).nullable().optional(),
         methodologyVersion: z.string().trim().max(200).nullable().optional(),
+        // v18 (issue #611); absent in older backups (read as STANDARD).
+        kind: z.nativeEnum(ProgramKind).optional(),
         workouts: z
           .array(
             z.object({
               name: z.string().trim().min(1).max(200),
               dayOfWeek: z.number().int().min(1).max(7).nullable().optional(),
               order: z.number().int().min(0).max(1000),
+              // v18 (issue #611); absent in older backups (read as none).
+              // The Start step only ever issues a UUID.
+              draftId: z.string().uuid().nullable().optional(),
               exercises: z
                 .array(
                   z.object({
@@ -479,6 +605,60 @@ const importSchema = z.object({
                       .max(MAX_SUPERSET_GROUP)
                       .nullable()
                       .optional(),
+                    // v12 (issue #558); absent in older backups. Bounds match
+                    // the live route's schema and a logged cardio set.
+                    targetDurationSec: z
+                      .number()
+                      .int()
+                      .min(1)
+                      .max(MAX_DURATION_SEC)
+                      .nullable()
+                      .optional(),
+                    targetDistanceM: z
+                      .number()
+                      .positive()
+                      .max(MAX_DISTANCE_M)
+                      .nullable()
+                      .optional(),
+                    // v15 (issue #558, slice 2); absent in older backups.
+                    // Same bounds as the live route's schema.
+                    targetRpe: z
+                      .number()
+                      .int()
+                      .min(TARGET_RPE_MIN)
+                      .max(TARGET_RPE_MAX)
+                      .nullable()
+                      .optional(),
+                    targetHrMin: z
+                      .number()
+                      .int()
+                      .min(TARGET_HR_MIN)
+                      .max(TARGET_HR_MAX)
+                      .nullable()
+                      .optional(),
+                    targetHrMax: z
+                      .number()
+                      .int()
+                      .min(TARGET_HR_MIN)
+                      .max(TARGET_HR_MAX)
+                      .nullable()
+                      .optional(),
+                    // v16 (issue #558, slice 3); absent in older backups.
+                    // Same bounds as the live route's schema.
+                    targetSpeedKmh: z
+                      .number()
+                      .positive()
+                      .max(MACHINE_SPEED_KMH_MAX)
+                      .nullable()
+                      .optional(),
+                    targetInclinePct: machineInclinePctSchema.nullable().optional(),
+                    targetResistanceLevel: z
+                      .number()
+                      .int()
+                      .min(MACHINE_RESISTANCE_MIN)
+                      .max(MACHINE_RESISTANCE_MAX)
+                      .nullable()
+                      .optional(),
                   }),
                 )
                 .max(200),
@@ -497,6 +677,38 @@ const importSchema = z.object({
         finishedAt: dateString.nullable().optional(),
         notes: z.string().max(5000).nullable().optional(),
         gymName: z.string().max(80).nullable().optional(),
+        // v10 (issue #388): freestyle marker and exercise list of a freestyle
+        // session; absent in older backups (read as false / no list). Bounds
+        // match the live route's schema.
+        freestyle: z.boolean().optional(),
+        // v11 (issue #562): heart rate of an attached watch recording; absent
+        // in older backups (read as none). Same bounds as the live route.
+        avgHr: sessionAvgHrSchema.nullable().optional(),
+        maxHr: sessionMaxHrSchema.nullable().optional(),
+        hrTrack: sessionHrTrackSchema.nullable().optional(),
+        // v17 (issue #632): the MCP log_session key, under the tool's own
+        // bounds; absent in older backups (read as none).
+        importKey: z
+          .string()
+          .min(1)
+          .max(MCP_IMPORT_KEY_MAX_CHARS)
+          .regex(IMPORT_KEY_PATTERN)
+          .nullable()
+          .optional(),
+        exercises: z
+          .array(
+            z.object({
+              exerciseName: z.string().max(120),
+              order: z.number().int().min(0).max(1000),
+              targetSets: z.number().int().min(1).max(20),
+              targetRepsMin: z.number().int().min(1).max(50),
+              targetRepsMax: z.number().int().min(1).max(50),
+              targetRIR: z.number().int().min(0).max(5),
+              restSec: z.number().int().min(15).max(600),
+            }),
+          )
+          .max(100)
+          .optional(),
         sets: z
           .array(
             z.object({
@@ -513,9 +725,27 @@ const importSchema = z.object({
               distanceM: z.number().min(0).max(MAX_DISTANCE_M).nullable().optional(),
               avgHr: z.number().int().min(AVG_HR_MIN).max(AVG_HR_MAX).nullable().optional(),
               maxHr: z.number().int().min(MAX_HR_MIN).max(MAX_HR_MAX).nullable().optional(),
+              // v16 (issue #558, slice 3): machine settings of a cardio set,
+              // under the bounds of the live route; absent in older backups.
+              speedKmh: z.number().positive().max(MACHINE_SPEED_KMH_MAX).nullable().optional(),
+              inclinePct: machineInclinePctSchema.nullable().optional(),
+              resistanceLevel: z
+                .number()
+                .int()
+                .min(MACHINE_RESISTANCE_MIN)
+                .max(MACHINE_RESISTANCE_MAX)
+                .nullable()
+                .optional(),
+              // v13 (issue #576): heart rate of the set read from the attached
+              // watch recording; absent in older backups, read as NULL.
+              watchAvgHr: z.number().int().min(AVG_HR_MIN).max(AVG_HR_MAX).nullable().optional(),
+              watchMaxHr: z.number().int().min(MAX_HR_MIN).max(MAX_HR_MAX).nullable().optional(),
               notes: z.string().max(2000).nullable().optional(),
               isWarmup: z.boolean(),
               isDropSet: z.boolean(),
+              // v8 (issue #429): block of a deliberately repeated exercise;
+              // absent in older backups, read as NULL.
+              block: z.number().int().min(0).max(MAX_EXERCISE_BLOCK).nullable().optional(),
               completedAt: dateString,
             }),
           )
@@ -541,6 +771,7 @@ const importSchema = z.object({
     .object({
       displayName: z.string().trim().min(1).max(80).nullable().optional(),
       bodyweight: z.number().min(20).max(300).nullable().optional(),
+      bodyweightGoalKg: z.number().min(20).max(300).nullable().optional(),
       sex: z.nativeEnum(Sex).nullable().optional(),
       heightCm: z.number().int().min(100).max(250).nullable().optional(),
       goal: z.nativeEnum(TrainingGoal).nullable().optional(),
@@ -548,6 +779,11 @@ const importSchema = z.object({
       coachNote: z.string().trim().min(1).max(500).nullable().optional(),
       coachingProfile: coachingProfileSchema.optional(),
       unit: z.nativeEnum(WeightUnit).optional(),
+      // v14 (issue #582); absent in older backups, which keep the account's
+      // distance unit. null is a value: automatic (follows the weight unit).
+      distanceUnit: z.nativeEnum(DistanceUnitPreference).nullable().optional(),
+      // v9 (issue #390); absent in older backups, which keep the account's scale.
+      effortScale: z.nativeEnum(EffortScale).optional(),
       deloadUntil: dateString.nullable().optional(),
       activeGymName: z.string().max(80).nullable().optional(),
     })
@@ -728,7 +964,7 @@ export async function POST(req: Request) {
           systemFamilies.add(pool.systemBarbellFamily);
         }
       }
-      if (payload.version >= 9 && (!systemFamilies.has('LARGE') || !systemFamilies.has('SMALL'))) {
+      if (hasExplicitSystemProfiles(payload.version, gym) && (!systemFamilies.has('LARGE') || !systemFamilies.has('SMALL'))) {
         throw new ApiError(
           400,
           'Version 9 gym backup must contain LARGE and SMALL Barbell system pools.',
@@ -789,6 +1025,9 @@ export async function POST(req: Request) {
         //    exercises. Conversations cascade their messages; programs
         //    cascade workouts and program exercises.
         await tx.set.deleteMany({ where: { session: { userId } } });
+        // The restore recreates every set under a new id, so the MCP backfill
+        // audits of the purged sets could never be undone again: drop them.
+        await tx.mcpHistoricalEquipmentBackfillAudit.deleteMany({ where: { userId } });
         await tx.session.deleteMany({ where: { userId } });
         await tx.gym.deleteMany({ where: { userId } });
         await tx.coachSession.deleteMany({ where: { userId } });
@@ -809,6 +1048,9 @@ export async function POST(req: Request) {
             data: {
               ...(p.displayName !== undefined ? { displayName: p.displayName } : {}),
               ...(p.bodyweight !== undefined ? { bodyweight: p.bodyweight } : {}),
+              ...(p.bodyweightGoalKg !== undefined
+                ? { bodyweightGoalKg: p.bodyweightGoalKg }
+                : {}),
               ...(p.sex !== undefined ? { sex: p.sex } : {}),
               ...(p.heightCm !== undefined ? { heightCm: p.heightCm } : {}),
               ...(p.goal !== undefined ? { goal: p.goal } : {}),
@@ -823,6 +1065,8 @@ export async function POST(req: Request) {
                   }
                 : {}),
               ...(p.unit !== undefined ? { unit: p.unit } : {}),
+              ...(p.distanceUnit !== undefined ? { distanceUnit: p.distanceUnit } : {}),
+              ...(p.effortScale !== undefined ? { effortScale: p.effortScale } : {}),
               ...(p.deloadUntil !== undefined
                 ? { deloadUntil: p.deloadUntil ? new Date(p.deloadUntil) : null }
                 : {}),
@@ -832,6 +1076,9 @@ export async function POST(req: Request) {
 
         // 3. Recreate the exercises; we keep a name -> id index to link them.
         const exerciseIdByName = new Map<string, string>();
+        // Names of the CARDIO exercises: only they may carry a cardio target
+        // (issue #558), the same rule the live routes enforce.
+        const cardioExerciseNames = new Set<string>();
         for (const e of payload.exercises) {
           const notes = e.notes ?? null;
           const usesBodyweight = e.usesBodyweight ?? false;
@@ -857,9 +1104,11 @@ export async function POST(req: Request) {
               usesBodyweight,
               equipmentType,
               ...classification,
+              isFavorite: e.isFavorite ?? false,
             },
           });
           exerciseIdByName.set(e.name, created.id);
+          if (e.category === 'CARDIO') cardioExerciseNames.add(e.name);
         }
 
         // 4. Saved gyms are recreated after exercises so per-exercise
@@ -1002,7 +1251,7 @@ export async function POST(req: Request) {
           // their system profiles deterministically after the old content is
           // restored. Version 9 carries the exact profiles/pools and must not be
           // reinitialized or rewritten.
-          if (payload.version < 9) {
+          if (!hasExplicitSystemProfiles(payload.version, gym)) {
             await initializeOwnedGymSystemProfiles(tx, userId, created.id);
           }
 
@@ -1018,7 +1267,16 @@ export async function POST(req: Request) {
         // 5. Recreate programs / workouts / programExercises. Lineage is
         // restored in a second pass because every program receives a fresh id.
         const restoredProgramIds: string[] = [];
+        // 5. Recreate programs / workouts / programExercises.
+        // The app keeps one generated sessions program per user (v18, issue
+        // #611) and finds it by its kind: a hand-edited file that marks
+        // several keeps the marker on the first one only. A draft id is only
+        // meaningful in that program, and unique inside it: anywhere else, or
+        // repeated, it is dropped instead of aborting the restore.
+        let generatedProgramRestored = false;
         for (const p of payload.programs) {
+          const isGenerated = p.kind === 'GENERATED_SESSIONS' && !generatedProgramRestored;
+          if (isGenerated) generatedProgramRestored = true;
           const program = await tx.program.create({
             data: {
               userId,
@@ -1029,21 +1287,32 @@ export async function POST(req: Request) {
               startDate: new Date(p.startDate),
               endDate: p.endDate ? new Date(p.endDate) : null,
               methodologyVersion: p.methodologyVersion ?? null,
+              kind: isGenerated ? 'GENERATED_SESSIONS' : 'STANDARD',
             },
           });
+          const restoredDraftIds = new Set<string>();
           restoredProgramIds.push(program.id);
           for (const w of p.workouts) {
+            const draftId =
+              isGenerated && w.draftId && !restoredDraftIds.has(w.draftId) ? w.draftId : null;
+            if (draftId) restoredDraftIds.add(draftId);
             const workout = await tx.workout.create({
               data: {
                 programId: program.id,
                 name: w.name,
                 dayOfWeek: w.dayOfWeek ?? null,
                 order: w.order,
+                draftId,
               },
             });
             for (const pe of w.exercises) {
               const exId = exerciseIdByName.get(pe.exerciseName);
               if (!exId) continue;
+              const cardioTarget =
+                cardioExerciseNames.has(pe.exerciseName) && pe.targetDurationSec != null;
+              // Heart rate range (v15): kept only whole and in order, the
+              // rule of the live routes; half a range is dropped.
+              const hrRange = cardioTarget ? targetHeartRateRange(pe) : null;
               await tx.programExercise.create({
                 data: {
                   workoutId: workout.id,
@@ -1060,6 +1329,17 @@ export async function POST(req: Request) {
                   tempo: pe.tempo ?? null,
                   notes: pe.notes ?? null,
                   supersetGroup: pe.supersetGroup ?? null,
+                  // Cardio target (v12): kept only on a CARDIO exercise, and
+                  // a distance only next to a duration, so an edited file
+                  // cannot store what the live routes refuse.
+                  targetDurationSec: cardioTarget ? (pe.targetDurationSec ?? null) : null,
+                  targetDistanceM: cardioTarget ? (pe.targetDistanceM ?? null) : null,
+                  targetRpe: cardioTarget ? (pe.targetRpe ?? null) : null,
+                  targetHrMin: hrRange?.min ?? null,
+                  targetHrMax: hrRange?.max ?? null,
+                  targetSpeedKmh: cardioTarget ? (pe.targetSpeedKmh ?? null) : null,
+                  targetInclinePct: cardioTarget ? (pe.targetInclinePct ?? null) : null,
+                  targetResistanceLevel: cardioTarget ? (pe.targetResistanceLevel ?? null) : null,
                 },
               });
             }
@@ -1084,8 +1364,16 @@ export async function POST(req: Request) {
           include: { workouts: true },
         });
         const programByName = new Map(programs.map((p) => [p.name, p]));
+        // An importKey is unique per user (the database index): the purge
+        // above removed every session of the user, so only a key repeated
+        // inside the file could collide. A hand-edited file that repeats one
+        // keeps it on its first session only, instead of aborting the restore.
+        const restoredImportKeys = new Set<string>();
 
         for (const s of payload.sessions) {
+          const importKey =
+            s.importKey && !restoredImportKeys.has(s.importKey) ? s.importKey : null;
+          if (importKey) restoredImportKeys.add(importKey);
           const program = s.programName ? programByName.get(s.programName) : null;
           const workout = s.workoutName
             ? program?.workouts.find((w) => w.name === s.workoutName)
@@ -1095,10 +1383,16 @@ export async function POST(req: Request) {
               userId,
               programId: program?.id ?? null,
               workoutId: workout?.id ?? null,
+              // Only a session that stays without a workout keeps the marker.
+              freestyle: !workout && s.freestyle === true,
               startedAt: new Date(s.startedAt),
               finishedAt: s.finishedAt ? new Date(s.finishedAt) : null,
               notes: s.notes ?? null,
               gymId: s.gymName ? (gymIdByName.get(s.gymName) ?? null) : null,
+              avgHr: s.avgHr ?? null,
+              maxHr: s.maxHr ?? null,
+              ...(s.hrTrack ? { hrTrack: s.hrTrack as Prisma.InputJsonValue } : {}),
+              importKey,
             },
           });
           const setRows = s.sets.flatMap((set) => {
@@ -1127,14 +1421,48 @@ export async function POST(req: Request) {
                 distanceM: set.distanceM ?? null,
                 avgHr: set.avgHr ?? null,
                 maxHr: set.maxHr ?? null,
+                // Machine settings (v16): only a cardio set (one with a
+                // duration) keeps them, the rule of the live route.
+                speedKmh: set.durationSec != null ? (set.speedKmh ?? null) : null,
+                inclinePct: set.durationSec != null ? (set.inclinePct ?? null) : null,
+                resistanceLevel: set.durationSec != null ? (set.resistanceLevel ?? null) : null,
+                watchAvgHr: set.watchAvgHr ?? null,
+                watchMaxHr: set.watchMaxHr ?? null,
                 notes: set.notes ?? null,
                 isWarmup: set.isWarmup,
                 isDropSet: set.isDropSet,
+                block: set.block ?? null,
                 completedAt: new Date(set.completedAt),
               },
             ];
           });
           if (setRows.length > 0) await tx.set.createMany({ data: setRows });
+
+          // Freestyle list (v10). Only a session without a workout reads it,
+          // so it is dropped when the session was re-linked to one; a row
+          // whose exercise is unknown, or named twice, is skipped (the table
+          // holds an exercise once per session).
+          if (!workout && s.exercises && s.exercises.length > 0) {
+            const seen = new Set<string>();
+            const listRows = s.exercises.flatMap((row) => {
+              const exId = exerciseIdByName.get(row.exerciseName);
+              if (!exId || seen.has(exId)) return [];
+              seen.add(exId);
+              return [
+                {
+                  sessionId: session.id,
+                  exerciseId: exId,
+                  order: row.order,
+                  targetSets: row.targetSets,
+                  targetRepsMin: row.targetRepsMin,
+                  targetRepsMax: Math.max(row.targetRepsMin, row.targetRepsMax),
+                  targetRIR: row.targetRIR,
+                  restSec: row.restSec,
+                },
+              ];
+            });
+            if (listRows.length > 0) await tx.sessionExercise.createMany({ data: listRows });
+          }
         }
 
         for (const c of payload.coachSessions ?? []) {

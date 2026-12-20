@@ -1,4 +1,5 @@
 import { db } from '@/lib/db';
+import type { DbClient } from '@/lib/db-transaction';
 import { buildCoachPayload, type CoachPayload } from '@/lib/coach';
 import { getReturnToTrainingRecommendations } from '@/lib/return-to-training-history';
 import {
@@ -210,18 +211,18 @@ export async function buildProgramDesignContext({
   mode,
   sourceProgramId = null,
   answers = {},
-}: BuildProgramDesignContextInput): Promise<ProgramDesignContext> {
+}: BuildProgramDesignContextInput, client: DbClient = db): Promise<ProgramDesignContext> {
   const [coach, sourceRow, userContext, exercises] = await Promise.all([
-    buildCoachPayload(userId),
-    db.program.findFirst({
+    buildCoachPayload(userId, client),
+    client.program.findFirst({
       where: sourceProgramId ? { id: sourceProgramId, userId } : { userId, isActive: true },
       include: sourceProgramInclude,
     }),
-    db.user.findUnique({
+    client.user.findUnique({
       where: { id: userId },
       select: { activeGym: { include: activeGymInclude } },
     }),
-    db.exercise.findMany({
+    client.exercise.findMany({
       where: { userId },
       orderBy: { name: 'asc' },
       select: {
@@ -354,7 +355,7 @@ export async function buildProgramDesignContext({
     sourceRow,
     activeGym,
     bodyweight: coach.userProfile.bodyweight,
-  });
+  }, client);
   const sessionsInTwoWeeks =
     coach.weekCurrent.sessions.length + (coach.weekPrevious?.sessions.length ?? 0);
   const historyWeeks = distinctHistoryWeeks(coach.recentProgress);
@@ -587,7 +588,7 @@ async function buildReturnRecommendations(input: {
   sourceRow: SourceProgramRow | null;
   activeGym: ActiveGymRow | null;
   bodyweight: number | null;
-}): Promise<ProgramDesignContext['returnToTraining']> {
+}, client: DbClient): Promise<ProgramDesignContext['returnToTraining']> {
   if (!input.sourceRow) return [];
   const programExercises = input.sourceRow.workouts.flatMap((workout) => workout.exercises);
   const recommendations = await getReturnToTrainingRecommendations({
@@ -597,7 +598,7 @@ async function buildReturnRecommendations(input: {
     now: new Date(),
     bodyweight: input.bodyweight,
     gym: input.activeGym,
-  });
+  }, client);
   return programExercises.map((pe) => {
     const recommendation = recommendations[pe.id];
     return {

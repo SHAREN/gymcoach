@@ -21,6 +21,7 @@ const compoundExo: Exercise = {
   equipmentType: 'BARBELL',
   catalogOrigin: null,
   loadProfile: {},
+  isFavorite: false,
   createdAt: new Date(),
 };
 
@@ -36,6 +37,7 @@ const isolationExo: Exercise = {
   equipmentType: 'DUMBBELL',
   catalogOrigin: null,
   loadProfile: {},
+  isFavorite: false,
   createdAt: new Date(),
 };
 
@@ -59,6 +61,14 @@ function makePe(
     autoregulationMode: 'PRESERVE_RIR',
     fatigueRate: null,
     loadAdjustmentPct: null,
+    targetDurationSec: null,
+    targetDistanceM: null,
+    targetRpe: null,
+    targetHrMin: null,
+    targetHrMax: null,
+    targetSpeedKmh: null,
+    targetInclinePct: null,
+    targetResistanceLevel: null,
     ...overrides,
     exercise,
   };

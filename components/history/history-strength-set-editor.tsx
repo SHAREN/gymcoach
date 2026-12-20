@@ -93,7 +93,7 @@ export function HistoryStrengthSetEditor({
     if (!validDraft(draft)) return;
     setPendingAction(`save:${set.id}`);
     try {
-      await requestJson(`/api/sets/${set.id}`, 'PATCH', draft);
+      await requestJson(`/api/sets/${set.id}`, 'PATCH', { ...draft, amend: true });
       toast.success(t('updated'));
       router.refresh();
     } catch {

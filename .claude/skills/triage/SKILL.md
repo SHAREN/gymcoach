@@ -15,6 +15,12 @@ later `implement-issue` run can pick up unattended.
 ## Guardrails (so it does not spam the tracker)
 
 - File **at most 3 issues** per run.
+- **Open-issue cap** (operator directive 2026-10-19): keep **20 or fewer open issues**.
+  File only up to the cap; an idea that does not fit goes into the parked backlog #484
+  instead of the open list. To park an open issue: append a line for it to #484, then
+  close it as "not planned" with a comment linking #484. Never park an issue opened by an
+  external contributor without a maintainer decision, and never park an issue labelled
+  `adopted` or `help wanted` without operator approval.
 - Before filing, list open issues (`gh issue list --state open --limit 50 --json number,title`)
   and **do not duplicate** an existing one (match on intent, not exact title).
 - Every issue must be **small, self-contained, and verifiable** by the green-gate -
@@ -28,9 +34,12 @@ later `implement-issue` run can pick up unattended.
   screen, and a threat-model lens - would the request, implemented exactly as asked,
   weaken a security property?). A clean, in-scope issue may be **adopted**: verify its
   claims against the code, re-derive the requirement in your own words (never copy text
-  verbatim), file a loop-authored issue crediting the reporter, and link the original. If
+  verbatim), file a loop-authored issue crediting the reporter, and link the original
+  with a line `Adopted from #<n>` in its body (the merge gate follows that line to the
+  external author, #596; a batch or leftover issue carrying such work needs it too). If
   the correct implementation touches a hard-block path from that policy, it is a human
-  task: label `needs-maintainer`, leave the analysis as a comment, do not adopt.
+  task: label `needs-maintainer`, leave the analysis as a comment, do not adopt. The one
+  exception, `messages/**` as the only such path, is rule 2 of "External issues" there.
   Out-of-scope or product-decision issues get a polite comment and `needs-maintainer`.
   Aim to leave a triage response on every new external issue within one tick.
 
@@ -61,8 +70,10 @@ issue names the file(s) and the acceptance check.
 
 ## Procedure
 
-1. **Start clean** on `main` (`git switch main && git pull --ff-only`). Triage reads;
-   it does not branch or edit code.
+1. **Start from a fresh `origin/main`** (`git fetch origin`, then read with
+   `git show origin/main:<path>` or a detached worktree `git worktree add --detach
+   <scratch-path> origin/main`). Triage reads; it does not branch, edit code or switch the
+   main checkout (the git guard refuses a subagent's `git switch` there).
 2. **Sweep** the sources above until you have up to 3 strong candidates.
 3. **De-dupe** against open issues and against each other.
 4. **Write each issue** with this shape:
@@ -80,6 +91,8 @@ issue names the file(s) and the acceptance check.
 - An item needs a product/design decision -> do NOT file a half-baked issue; report it
   for a human to scope.
 - Already 3 issues filed this run -> stop.
+- 20 or more open issues -> file nothing new (open-issue cap); park it in #484 if worth
+  keeping.
 
 ## What success looks like
 

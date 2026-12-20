@@ -8,6 +8,8 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { extractAdjustments, type Adjustment } from '@/lib/coach-adjustments';
+import { aiErrorMessage, type AiErrorFields } from '@/lib/ai-error-message';
+import type { CardioPrescription } from '@/lib/schemas/cardio-target';
 import { CoachAdjustments } from './coach-adjustments';
 
 interface DebriefItem {
@@ -25,6 +27,9 @@ export interface ProgramExerciseDefaults {
   targetSets: number;
   targetRIR: number;
   restSec: number;
+  // Set on a cardio exercise (issue #558): its current cardio target, empty
+  // when it has none yet. Null or absent on any other exercise.
+  cardio?: CardioPrescription | null;
 }
 
 interface Props {
@@ -46,6 +51,7 @@ export function CoachClient({
   const format = useFormatter();
   const formatDate = (iso: string) =>
     format.dateTime(new Date(iso), { day: '2-digit', month: 'long', year: 'numeric' });
+  const common = useTranslations('common');
   const [history, setHistory] = useState(initialHistory);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,9 +64,13 @@ export function CoachClient({
     setError(null);
     try {
       const res = await fetch('/api/coach', { method: 'POST' });
+      if (res.status === 429) {
+        throw new Error(t('client.tooManyDebriefs'));
+      }
       if (!res.ok) {
-        const j = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(j.error ?? `Error ${res.status}`);
+        const j = (await res.json().catch(() => ({}))) as { error?: string } & AiErrorFields;
+        // A provider failure carries a stable code: show its translation.
+        throw new Error(aiErrorMessage(common, j) ?? j.error ?? `Error ${res.status}`);
       }
       const j = (await res.json()) as { id: string; response: string; createdAt: string };
       const newItem: DebriefItem = {

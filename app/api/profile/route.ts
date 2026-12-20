@@ -14,6 +14,7 @@ const PROFILE_SELECT = {
   email: true,
   displayName: true,
   bodyweight: true,
+  bodyweightGoalKg: true,
   sex: true,
   heightCm: true,
   goal: true,
@@ -22,6 +23,8 @@ const PROFILE_SELECT = {
   coachingProfile: true,
   coachingProfileUpdatedAt: true,
   unit: true,
+  distanceUnit: true,
+  effortScale: true,
 } as const;
 
 function profileResponse(user: NonNullable<Awaited<ReturnType<typeof findProfile>>>) {
@@ -79,6 +82,9 @@ export async function PATCH(req: Request) {
               }
             : {}),
           ...(data.unit !== undefined ? { unit: data.unit } : {}),
+          ...(data.bodyweightGoalKg !== undefined ? { bodyweightGoalKg: data.bodyweightGoalKg } : {}),
+          ...(data.distanceUnit !== undefined ? { distanceUnit: data.distanceUnit } : {}),
+          ...(data.effortScale !== undefined ? { effortScale: data.effortScale } : {}),
         },
         select: PROFILE_SELECT,
       });

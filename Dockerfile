@@ -1,10 +1,10 @@
 # ============================================================
 # GymCoach - Dockerfile production multi-stage
 # ============================================================
-# Stages : deps -> builder -> prod-deps -> runner
-# Utilise `output: 'standalone'` de next.config.js, complete par un node_modules
-# de production complet (le client Prisma 7 + sa CLI de migration tirent une
-# fermeture de dependances que le tracing standalone ne capture pas).
+# Stages: deps -> builder -> prod-deps -> runner
+# Uses `output: 'standalone'` from next.config.js, completed by a full production
+# node_modules (the Prisma 7 client and its migration CLI pull a dependency
+# closure that standalone tracing does not capture).
 
 # ---- Stage 1: deps (full install for the build) ----
 FROM node:22-alpine AS deps
@@ -32,7 +32,7 @@ ENV NEXT_PUBLIC_DEMO_MODE=$NEXT_PUBLIC_DEMO_MODE \
     NEXT_PUBLIC_DEMO_EMAIL=$NEXT_PUBLIC_DEMO_EMAIL \
     NEXT_PUBLIC_DEMO_PASSWORD=$NEXT_PUBLIC_DEMO_PASSWORD
 
-# Generation du client Prisma puis build Next.js
+# Generate the Prisma client, then build Next.js
 RUN npx prisma generate
 RUN npm run build
 
@@ -58,7 +58,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 ENV NEXT_TELEMETRY_DISABLED=1
 
-# User non-root pour la securite
+# Non-root user, for security
 RUN addgroup --system --gid 1001 nodejs && \
     adduser --system --uid 1001 nextjs
 
@@ -84,9 +84,25 @@ COPY --from=builder --chown=nextjs:nodejs /app/prisma.config.ts ./prisma.config.
 RUN mkdir -p /app/uploads && chown nextjs:nodejs /app/uploads
 ENV UPLOADS_DIR=/app/uploads
 
+# Entrypoint applies Prisma migrations before starting the server. It is
+# installed under its own name: the Node base image already ships a
+# /usr/local/bin/docker-entrypoint.sh, which stays untouched.
+COPY scripts/docker-entrypoint.sh /usr/local/bin/gymcoach-entrypoint.sh
+RUN chmod +x /usr/local/bin/gymcoach-entrypoint.sh
+
+# Healthcheck probe, run with the image's own node (no curl or wget package).
+COPY scripts/healthcheck.cjs /app/healthcheck.cjs
+
 USER nextjs
 EXPOSE 3000
 ENV PORT=3000
 ENV HOSTNAME=0.0.0.0
 
+# GET /api/health on loopback: 200 when the database answers. A failure during
+# the start period does not count, which leaves the entrypoint two minutes to
+# apply the migrations before the server listens.
+HEALTHCHECK --interval=30s --timeout=5s --start-period=120s --retries=3 \
+  CMD ["node", "/app/healthcheck.cjs"]
+
+ENTRYPOINT ["gymcoach-entrypoint.sh"]
 CMD ["node", "server.js"]

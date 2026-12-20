@@ -6,6 +6,38 @@ by the charter in [`07-autonomy.md`](07-autonomy.md).
 
 ---
 
+## 2026-10-01 - First PR from @Retsumdk (#385, closes #348): unvetted tier, merged under operator authorization
+
+**Context.** A new external contributor opened #385 against the `good first issue` #348
+(OTHER-typed exercises silently inherited a linked item's weight stack). Unvetted tier, so
+the execution gate applied in full: nothing from the branch ran on the host, CI was the only
+executor. CI sat in `action_required` (GitHub's first-contributor approval); the loop
+approved the run, which is the designated sandbox.
+
+**Passes.** Pass 1: 3 files (`lib/gym-equipment.ts`, `lib/gym-loads.ts`, its test), no
+hard-block path, head pinned at `6983952`. Pass 2: four independent lenses (backdoor /
+egress, test-weakening, correctness and conventions, threat model), each handed the concrete
+questions the diff raised (does the `exercises` select carry `equipmentType`, which
+integration fixtures omit a type and therefore default to OTHER, what does the
+`equipmentTypeChanged ? []` branch do per transition). Unanimous: no blocker. Lens (b)
+verified the contributor's claim that every integration fixture through the sync path pairs
+matching types. Lens (c) found the one real MINOR: the type-change wipe now fires for
+exercises the stack never applied to. Pass 3: all five CI jobs green on the pinned SHA.
+
+**Merge.** The operator authorized the merge in session ("if it helps, merge it"), as for
+#341-#343; squash pinned with `gh api -X PUT .../merge -f sha=` so authorship is kept.
+Verdict posted as a PR comment; the four MINORs went to maintainer follow-up #386 per the
+bounded-rounds rule (**L34**), not to a fixup round on the fork. README thanks and
+CHANGELOG credit in this PR.
+
+**Challenged.** Nothing non-unanimous. The contributor's "no backfill of existing rows"
+decision was accepted as stated and parked in #386 rather than asked of them.
+
+**One metric.** 1 external PR, 1 merged, 0 host executions of contributor code, 4 lenses,
+1 follow-up issue.
+
+---
+
 ## 2026-06-16 - Three display-only slices: exercise cue in the logger, weekly frequency, e1RM loading table (#224/#225/#226)
 
 **Context.** Maintainer tick, three additive DISPLAY-ONLY product slices, serialized by ascending
@@ -2393,3 +2425,1946 @@ direction call on the rest of #331; #337, #338, #339 from this batch's reviews; 
 `catalog.png` was re-shot in #336 and the whole set was refreshed by #329 - but no committed
 clip yet shows the equipment picker or the muscle heat map, so the recorded scenarios remain
 the oldest media debt.
+
+
+## 2026-09-07 - the first unvetted-tier wave: shaurya703's #341/#342/#343 merged on the operator's in-session authorization, two review rounds each, and one defect only CI saw
+
+**What ran.** A new contributor, @shaurya703, opened three fork PRs on the morning of
+2026-09-04, each closing a follow-up the loop's own reviewers had filed the day before: #341
+for #338 (the default catalog never set `equipmentType`, so every seeded exercise read "Any
+equipment"), #342 for #337 (a dropped-equipment notice lost when no session screen is
+mounted at flush time), #343 for #339 (the French comments in `tailwind.config.ts`). The
+author is on no list, so this is the first time the unvetted-tier path of
+`10-external-contributions.md` ran end to end on real code: the loop does the review labor,
+a human owns the merge. The README thanks and the CHANGELOG credit for #342/#343 landed in
+#344 the same morning as the merges; this entry's PR adds the #341 credit, the `catalog.png`
+re-shoot the #341 review took on itself, and one CLI lesson. Triage and ideate did not run.
+
+**The vetting sequence, as actually run.** Pass 1 (mechanical) on 09-04: the three PRs touch
+disjoint files, all three were cut from the current `main`, and only #343 sits on a
+hard-block path (`tailwind.config.ts` is executable config) - and that one is comments only,
+confirmed hunk by hunk. Pass 2: four independent Opus lenses, security and correctness,
+read-only on the pinned SHA with the diff as data. Security came back clean on all three:
+counts reconciled on #341 (55 entries, 55 new lines, an import and an interface field,
+nothing else touched), no new egress or storage access on #342 and the drain shown to patch
+exactly one key so it can never return a set to the flush selection (the invariant #313
+taught), nothing but comments on #343. Correctness asked for the same thing on all three:
+em-dashes - one in #341, one in #343, eight in #342 including a test title. Nothing in lint
+catches them, so all three would have merged green while breaking an explicit CONTRIBUTING
+rule; a reviewer is the only gate for that one, and it held. Correctness also found the real
+defect of the wave, on #342: read-then-clear was not atomic, so two overlapping drains -
+which `reactStrictMode` produces on every dev mount, and a flush broadcast landing during
+the mount drain produces in production - both read the row before either nulled it, and the
+toast showed twice. A duplicate toast, not data loss, but exactly-once was the PR's thesis,
+so it blocked. On #341 the review offered an optional widening of the name pin and took the
+`catalog.png` re-shoot on itself, since it needs a seeded running app the contributor cannot
+produce. Zero local execution of contributor code, per the L18 execution gate: CI was the
+only thing that ran it, with the first-contributor workflow runs approved by hand as each
+SHA landed. Pass 3 on 09-07: check runs resolved against the current head SHA rather than
+the PR (L19), and each merge pinned to that SHA.
+
+**The human step.** Unvetted-tier PRs are never merged by the loop on its own. The operator
+authorized merging these three in-session, before the verdicts went out, and the verdicts
+said so in the open ("once the hyphen is pushed and CI is green on the new SHA, this gets
+merged"), so the contributor knew the bar and who had set it. That authorization is the
+human merge step the policy requires, and it was scoped: these three PRs, on green CI, after
+the fixups. It does not promote the author - the vetted list is a human-granted edit to the
+policy file, and it did not change this wave.
+
+**One round on #342 and #343, two on #341 - and what CI caught that review did not.** #343:
+one push, the dash replaced by a full stop, merged. #342: one push with the dashes gone and
+the drain rewritten to run inside a single Dexie `rw` transaction with `modify()`, which
+closes the window for every caller rather than for the one component; a fresh re-review lens
+checked that against Dexie's `Collection.modify` source rather than its docs, confirmed the
+whole-record put cannot interleave with a flush-path `update()` because IndexedDB serialises
+readwrite transactions on one store, and passed it with two non-blocking nits. #341 took
+two. The first push dropped the dash and widened the pin, and CI's typecheck went red on it:
+the repo compiles with `noUncheckedIndexedAccess`, so `named[0]` is `T | undefined` even
+after a length check, and a `tsc --noEmit` run outside the repo's tsconfig does not see
+that. Every test passed on that same SHA, and four review lenses plus a re-read of the diff
+did not flag it either, because a reviewer reads the types the code implies while the
+compiler reads the ones the config imposes. The second push narrowed once and destructured;
+green; merged. The sentence worth keeping: CI is not the tiebreaker after review, it is a
+lens with a different input, and a strictness flag the repo turns on is exactly the kind of
+thing only that lens can see.
+
+**The contributor corrected the reviewers, and was right.** The #341 verdict pitched the
+wider pin as roughly 40 names "with no false positive we could find". The contributor found
+three in the current names - a pec deck whose aside mentions cables, a barbell hip thrust
+whose aside mentions a machine, and a rowing machine that is cardio - all of one shape, an
+equipment word that is not the exercise's own equipment, and encoded the fix as two rules
+that now document the naming convention: a parenthesised aside names the alternative and is
+stripped before matching, and cardio is skipped because another test already pins it. That
+lands at 29 pinned names with a floor on the count, so a regex that quietly stops matching
+cannot leave the test green and empty. On #342 the contributor flagged the thing the
+reviewer's own security argument had leaned on: after the transaction rewrite `modify()`
+writes the whole record, so "partial patch cannot clobber" no longer holds and the safety
+rests on transaction serialisation instead; the comment in the code was rewritten to say the
+actual reason. Unprompted, the same PR reported that its first concurrency test had passed
+against the unfixed drain because the fake resolved reads in the same tick, and made the fake
+yield so that red-first was real. Recorded because the policy's bet is that review labor
+produces fixes rather than churn, and this wave's evidence is that a careful contributor
+produces better review than the reviewer on the points they touch. Every round was answered
+within hours.
+
+**The merge mechanics, and a lesson.** The three merges were pinned to their head SHAs
+through `PUT /repos/{owner}/{repo}/pulls/{n}/merge` with `sha`, not through
+`gh pr merge --match-head-commit`, because this host's gh is 2.4.0 and does not know the
+flag - the same old-CLI family as L5, met one step later. The endpoint is the same
+fail-closed contract (GitHub refuses when the head has moved), so the policy does not change;
+the REST form now sits in one sentence beside the flag in `10-external-contributions.md` and
+in `ship-pr`, together with the corollary that this box has no `jq` and `gh --jq` is the
+substitute (**L22**).
+
+**Green gate.** CI green on every pinned SHA before each merge (#343 on `2203921`, #342 on
+`dbb52b1`, #341 on `68cf687`); no local gate on any of them, deliberately. This PR passed
+the local gate. The re-shot `catalog.png` was captured against an isolated Postgres and app
+port (never the shared :5434 / :3031), then looked at: the first cards now read Barbell,
+Dumbbells and Machine beside the rest time, where every one of them said "Any equipment".
+
+**One metric.** Accepted-change rate this wave: 3 external PRs merged / 0 abandoned (#341,
+#342, #343), plus #344 and this docs PR from the loop. No reverts. Fixup rounds: 2 on #341,
+1 on #342, 1 on #343, every one re-reviewed against a freshly pinned SHA. 0 local executions
+of contributor code. 5 review lenses (the mechanical pass plus four independent Opus lenses)
++ 1 re-review (#342 after the transaction rewrite). 1 defect caught by CI alone (the #341
+typecheck). 2 reviewer claims corrected by the contributor. README thanks in #344.
+Implementing-tick token spend: not applicable, no loop-authored code this wave (reviews and
+the write-ups ran on Opus; this close-out tick, docs and a screenshot, ran on Fable).
+
+**Deferred.** The two non-blocking nits from the #342 re-review (`return false` from the
+`modify` callback to skip the no-op puts, and a `.catch` on the fire-and-forget mount drain),
+offered to the contributor as a follow-up and not filed; #333 (printable A4 workout sheet)
+and the operator's direction call on the rest of #331; #324 (return-to-training follow-ups),
+#320 (browsable exercise library), #300-#304 (the rest of the "make it pop" ideas). The
+demo clips still show neither the equipment picker nor the muscle heat map, which remains
+the oldest media debt.
+
+## 2026-09-11 - the printable A4 sheet (#333 -> #346) and the return-to-training follow-ups (#324 -> #347), plus three lessons about the gate
+
+**What ran.** Two loop-authored dev ticks on Fable, serialized on one checkout, each
+reviewed by independent Opus lenses before merge and squash-merged on green CI pinned to
+its head SHA. #333 (printable A4 workout sheet, adopted from @SHAREN's #331 proposal in the
+previous wave) shipped as **#346** on `aa0e78f`; #324 (the follow-ups the #311 review left
+behind) shipped as **#347** on `6724ec7`. The loads lens on #347 found something outside
+its diff and it was filed rather than bolted on: **#348**. Triage and ideate did not run.
+Two feature merges plus this docs PR is the 3-merge cap for the run.
+
+**Why these two, in this order.** #333 was the piece of an external design proposal the
+policy allows the loop to adopt on its own - a pure web-app feature on no hard-block path -
+and it had been carried forward for a week. #324 was the loop's own review debt: findings
+from the #311 review that were filed instead of fixed, which is exactly the kind of issue
+that quietly never gets done. Doing the feature first and the debt second was deliberate;
+the debt ticket is the one that changes the numbers the app tells a user to lift, so it got
+the fresher reviewers and the longer look.
+
+**The sheet (#346).** A new `app/(print)` route group with a chrome-free layout, a pure
+builder in `lib/print-sheet.ts` (rows in superset presentation order with the A1/A2 labels,
+`targetSets x 3` empty cells - weight in the user's own unit, reps, RIR - plus a blank notes
+line), a "Print sheet" button on the program page and a per-workout menu item, `@page` A4
+portrait and black-on-white under `@media print`, strings in en/fr/ru, and unit, component
+and E2E tests. Product calls taken without a human: the whole program prints by default at
+one page per workout and `?workout=<id>` narrows to one session; the weight cell is labelled
+with the display unit (kg / lb) rather than a translated word; the sheet renders black on
+white **on screen too**, so the browser preview is the paper. One acceptance criterion could
+not be met as written - the issue asked for a screenshot of the print preview in the PR body,
+and `gh` on this host has no image hosting path - so the capture was produced, looked at, and
+delivered to the operator instead; it is committed in this PR as
+`docs/screenshots/print-sheet.png`, which is the durable version of that criterion.
+
+**The follow-ups (#347).** Three things, all from the #311 review. The dead
+`nonComparableExerciseSessions` input and its `nonComparableHistorySessionCount` output were
+removed together with the test that hand-fed them a value - no caller ever populated either.
+`constrainGymWeight` was rebuilt on `gymWeightOptions`, so `OTHER` equipment with saved
+weight options now snaps like a machine (which `constrainGymWeightAtOrBelow` already did) and
+the barbell ceiling is one shared expression, proven output-neutral. And the history read now
+fetches the long-term anchor budget (8) plus the recent budget (14) and splits them, so a
+comeback session can no longer take a long-term anchor's slot.
+
+**The reviewer shrank the headline claim, and that is the useful part.** The issue feared
+that recent sessions could push the long-term pool below the robust-anchor minimum of 3. The
+algorithm lens derived that this is unreachable: in any non-normal return mode at most one
+recent session exists by construction, so the real effect of the change is 7 -> 8 anchors,
+not a rescue. The fix is still right and still shipped - but the log records the corrected
+claim, not the one the issue was written on. The reachable case (the comeback session
+displacing the oldest anchor) is now pinned by an integration test that was verified red
+against the old read before the new one landed.
+
+**What was challenged, by which lenses.** #346: one Opus skeptic with three lenses
+(correctness, security/ownership, does-it-actually-work-on-paper), verdict READY with
+non-blocking findings. #347: two independent Opus reviews, one on the algorithm and one on
+loads plus repo conventions, both READY non-blocking. Five lens-passes, zero blocking
+findings, three issues-worth of fixups - which is the pattern this run wrote down as **L25**:
+*"READY with findings" is not "merge as is"*. On #346 the fixups were an empty `?workout=`
+becoming a 404 through the Zod parse (it had fallen through to "print everything"), `maxSets`
+derived from the cell-kind list instead of a second literal `3`, `SyncBootstrap` mounted in
+the new print layout so the "live on every protected route" invariant survives a new route
+group, and the E2E extended to cover them. On #347 they were honest pool comments (the first
+one promised a guarantee the code does not give), the red-first integration test above, and a
+dropped assertion that only restated a constant. Each fixup was a commit before the merge and
+the merge was pinned to the resulting SHA, not to the reviewed one.
+
+**Three lessons, all about the gate rather than the code.** **L23:** `verify.sh --full` never
+runs `prisma migrate deploy`. Docker Desktop is off by default on the operator's box and was
+started mid-run, so the tmpfs test Postgres came up empty and the integration tier died with
+`relation "Message" does not exist` - an error naming a table nobody had touched. L4 already
+said "migrate the test DB", but it said it about fresh worktrees; the checkout was never the
+variable, the container is. Graduated into `CLAUDE.md`'s green-gate section and
+`implement-issue` step 5, with the command. **L24:** the first gate run on the #347 branch
+failed typecheck on `.next/types` stubs for `app/(print)/...`, a route group that exists only
+on the #346 branch - `.next` is build state shared across branches, and the gate typechecks
+*before* it builds, so the step that would regenerate the stubs never runs. `npm run build` on
+the current branch fixes it (`rm -rf` is denied by settings). Graduated into
+`implement-issue` step 5. **L25** is above, graduated into the charter's subagent challenge
+protocol.
+
+**Merge mechanics.** Both merges went through
+`PUT /repos/{owner}/{repo}/pulls/{n}/merge` with `sha=`, per L22 - this host's gh 2.4.0 has no
+`--match-head-commit` - after resolving the check runs against the current head SHA rather
+than the PR summary (L19). CI green on `aa0e78f` and `6724ec7` respectively; both local gates
+green before the push.
+
+**One metric.** Accepted-change rate: 2 loop-authored PRs merged / 0 abandoned / 0 reverted,
+plus this docs PR as the third merge of the cap. Fixup rounds: 1 on each PR, both re-verified
+on a fresh SHA. 1 issue filed out of review (#348). Implementing-tick token spend: about 135k
+on #346 and about 140k on #347, both on Fable; the three reviews cost about 97k, 100k and
+103k on Opus. So roughly 275k of implementation bought by roughly 300k of review - review is
+now the more expensive half of a feature merge, which is a deliberate trade while the loop
+merges its own code unsupervised, and a number worth watching if it keeps growing.
+
+**Deferred.** **#348** (OTHER is the default equipment type and `lib/gym-equipment.ts` copies a
+linked item's stack onto every linked exercise regardless of that exercise's own type, so the
+new snapping reaches further than a kettlebell rack and a short inherited list can make the
+session stepper's `+` a dead button) - filed, not fixed, because the fix is a product call
+about inheritance rather than a bug fix. Accepted for now on #346: the cell height is about
+6mm, which is tight for handwriting, and the `@media print` block in `globals.css` is
+app-wide rather than scoped to the print route group - both known, neither worth a second PR
+this run. Still with the operator: the MCP half of #331 (`needs-maintainer`), #320, and
+#300-#304. **Media debt:** the recorded clips now lag three shipped features - they show
+neither the equipment picker, nor the muscle heat map, nor the print sheet. That is past the
+~3-batch staleness cap in the `write-up` skill and is the first thing the next content tick
+should spend its time on; the static screenshots are current, with `print-sheet.png` added
+here.
+
+
+## 2026-09-13 - the second SHAREN wave: seven fork PRs reviewed in one run, two auto-merged at the vetted tier, five handed back to the operator with findings
+
+**What ran.** @SHAREN opened seven fork PRs between the evening of 09-12 and midday 09-13:
+#350 (progress-photo paths), #351 (calendar history view), #352 (PWA update refresh), #353
+(locale switching), #354 (MCP date formatting), #355 (live-session exercise strip) and #356
+(inline strength-set editing). SHAREN is on the vetted list, so the auto-merge path of
+`10-external-contributions.md` was available - but availability is not the verdict, and this
+run is the first where the policy's two independent brakes, the hard-block path gate and the
+review findings, did most of the deciding. Two PRs merged; five are open with public verdicts
+and a suggested order. No dev tick, no triage, no ideate.
+
+**Pass 1, mechanical, and it disposed of most of the wave.** Two PRs touch nothing on the
+hard-block list: #350 is one line in `lib/progress-photo.ts`, #354 is
+`components/settings/mcp-section.tsx` plus its test. The other five are all blocked
+mechanically, not on merit: #351, #355 and #356 edit `messages/**`, #352 edits
+`next.config.js`, and #353 edits `middleware.ts`, `i18n/**` and `messages/**`. The overlap
+check also fired: #355 and #356 both modify `components/session/session-runner.tsx` and
+`messages/*/session.ts`, so even if both had been mergeable, the rule against auto-handling
+two PRs with overlapping files in one run would have kept the second one out - each was
+reviewed against today's `main`, and the merged composition is what neither review saw.
+
+**Pass 2, eight lenses, split by PR size.** The four policy lenses (backdoor / egress,
+test-gaming, correctness, threat model) were run twice: once over the four small PRs, once
+over the three large ones. That split is the practical fix for a requirement the policy
+already makes - a lens must state what it checked, and "clean" on a diff too large to have
+been read carefully defaults to not ready. Batched that way, every lens could and did claim
+it had read the changed lines in full; the one lens that resolved a file by targeted grep
+rather than a full read said so in its verdict. Zero local execution of contributor code, per
+the L18 execution gate: no checkout, diffs read as data, CI the only executor. CodeRabbit's
+"Prompt for AI Agents" blocks appeared on several PRs and were treated as leads only, per the
+advisory-lenses rule. No injection attempt was found in any PR body, commit message or
+comment.
+
+**What the lenses found.** #350 and #354: CLEAN on all four lenses each, including a check
+that #354's new regression test is a real test - it spies with a throwing stub, so it fails
+if the formatting call is removed rather than passing vacuously. The other five all came back
+with findings, and two of them are the reason this entry exists. On **#353**, all four lenses
+landed on the same two majors independently: the locale cookie's `Secure` flag is derived
+from `x-forwarded-proto`, a client-controllable header, which contradicts the env-driven rule
+`lib/auth.ts:71-84` documents and spells out the reasoning for; and the new public `POST
+/api/locale` does not Zod-validate its body, so a literal `null` reaches a property access
+and returns 500 on an unauthenticated route. On **#356**, the new `PATCH /api/sets/[id]` is
+owner-scoped but drops the finished-session and category guards that the POST path in
+`app/api/sessions/[id]/sets/route.ts` enforces, so through the raw API a cardio set can be
+given a 500x100 working-set shape; it also omits `gymEquipmentId` from the table's submit
+payload, quietly bypassing the equipment snapshot that #313/#325/#326 built. The rest, in
+brief: #351 makes the CSV export permanently month-scoped and buckets days in the server
+process timezone rather than the lifter's; #352 reloads a visible tab unconditionally, which
+mid-workout drops the lifter back to exercise 1; #355 remounts the runner when the current
+strip tile is tapped during rest, losing the rest timer and auto-advance, and keys selection
+by `exerciseId` rather than `ProgramExercise.id`.
+
+**Two merges, five handed back.** Pass 3 was green CI on every pinned SHA (#350 `63687e7`,
+#351 `8c2aa4f`, #352 `e2c02aa`, #353 `67189d3`, #354 `2695bfb`, #355 `d16a3e4`, #356
+`798d9c2`). A rollback baseline tag `autonomy-baseline-2026-09-13` was pushed before any
+merge. #350 and #354 were merged through `PUT /repos/.../pulls/{n}/merge` with `sha` pinned
+to the reviewed SHA (L22; squash, commits `84fe3be` and `0cbcbe4`). The other five stay open
+with their structured verdict posted as a comment and a suggested merge order - **#356 before
+#355**, because of the `session-runner.tsx` overlap. One follow-up was filed from #352's
+threat-model lens and is not about #352 itself: **#357**, the `api-get` service-worker cache
+is never purged on logout, labelled `needs-maintainer` because it is auth-adjacent.
+
+**The thing worth keeping from this run.** The five open PRs are not rejected and their author
+is not on trial - they are good work sitting on paths the policy says a human owns, carrying
+findings a review would not merge past. What made the verdicts useful was not the checklist:
+it was giving each lens the specific questions the diff raises (which header is trusted, which
+route is public, which sibling route enforces the guard this one skips) instead of a generic
+pass. That is what produced four independent lenses converging on the same two majors on #353,
+and it is now written into pass 2 of the policy along with the batch-sizing rule (**L26**,
+**L27**).
+
+**Green gate.** No local gate on any contributor PR, deliberately - CI on the pinned SHA is
+the only executor. This docs PR passed the local gate.
+
+**One metric.** 7 external PRs reviewed, 2 merged, 5 open awaiting a human decision, 0
+abandoned, 0 reverts. 0 local executions of contributor code. 9 review passes (1 mechanical +
+8 Opus lenses). 1 rollback tag, 1 follow-up issue (#357). Review token spend, on Opus, across
+the eight lenses: roughly 68k, 127k, 76k, 102k, 96k, 168k, 80k and 120k, about 837k in total.
+Verdict authoring and the two merges ran on Fable, as did this write-up. Implementing-tick
+spend: not applicable, no loop-authored product code this wave - which is the interesting
+shape of the number. About 840k of review bought two merged one-liners and five documented
+decisions for the operator. That is the honest price of doing the review labor for outside
+work, and it is the bet `10-external-contributions.md` makes.
+
+**Deferred.** #351, #352, #353, #355 and #356 are with the operator. **#357** is filed, not
+fixed. Still standing: #348, #320, #300-#304, and the MCP half of #331. **Media debt:** the
+recorded clips still lag the equipment picker, the muscle heat map and the print sheet - past
+the ~3-batch cap, and unchanged by this run, which shipped no user-visible capability.
+
+---
+
+## 2026-09-14 - the SHAREN wave closed 7/7: five hard-block PRs merged on an explicit in-session operator authorization, eight delta re-reviews, zero host executions
+
+**Context.** Yesterday's run left five fork PRs open with structured verdicts and a suggested
+order, because all five sit on hard-block paths (`messages/**`, `next.config.js`,
+`middleware.ts`, `i18n/**`) that `10-external-contributions.md` reserves for a human merge.
+Today the operator wrote, in session:
+
+> "Tu peux avancer et valider sans moi suivant tes recommandations, je te fais confiance"
+
+That is the thing to record precisely, because it is easy to write it up as something it is
+not. **The policy did not change and the loop did not merge autonomously.** Hard-block paths
+are still human-merge-only; what happened is that the human, having read the verdicts, made
+the merge decision and delegated its execution to the loop - the same precedent as the #272
+fork adoption and the #341-#343 shaurya703 wave. The loop's authority here is the operator's
+sentence, nothing else. Had that sentence not been written, the five PRs would still be open.
+
+**What shipped.** All five merged, each as a MERGE commit pinned to the reviewed SHA via
+`gh api -X PUT .../pulls/<n>/merge -f merge_method=merge -f sha=<head>`, so @SHAREN keeps
+authorship in `git log` (visible under `git log --merges`):
+
+- **#352 -> `d1875e4`** (head `bfeeeff`). PWA clients refresh onto a new bundle when the
+  replacement service worker takes over. Maintainer fixup: defer the reload while a
+  `/session/` route is on screen (it would drop the lifter back to exercise 1) or the tab is
+  hidden, and guard a reload cycle with a 30 s `sessionStorage` stamp - the contributor's
+  in-page flag could not survive the reload it had just caused.
+- **#353 -> `ad6431b`** (heads `70164d7` then `3b73dc2`). Locale switching works behind a proxy
+  and on the public login/signup pages. Maintainer fixups: the `Secure` flag now comes from a
+  new `cookieSecureFlag()` exported from `lib/auth.ts` and **shared with the session cookie**,
+  instead of being derived from `x-forwarded-proto`; a Zod `z.enum(locales)` body; a
+  same-origin check replacing the framework origin check the Server Action had for free; a
+  real pending state on the selector; 12 route tests. The second fixup, from the delta
+  re-review, takes the browser-facing host from the **first** entry of a chained
+  `X-Forwarded-Host`.
+- **#351 -> `7b408b6`** (heads `1aea97e` then `9f64ffd`). Calendar workout history. Maintainer
+  fixups: the CSV export is unscoped again (month is a view, not an export scope); day
+  bucketing moves to the lifter's zone through a validated `?tz=` param set on mount and
+  carried on every link; weekday labels built at UTC noon; Monday week start for `fr`; dead
+  message keys removed; a filtered-empty state. The second fixup, from the delta re-review,
+  carries the zone and the filters onto the session **detail** page, which was still
+  formatting in the server zone.
+- **#356 -> `c8ec6ef`** (head `67d2f4b`). Inline strength-set editing during a live session,
+  and the interesting one: **the contributor closed every major himself**, in 11 commits
+  within hours of the verdict being posted - PATCH guards mirroring the POST path, one
+  serializable transaction with parameterized `FOR UPDATE` locks and a bounded retry on
+  `P2034`, the canonical kg picker, `gymEquipmentId` back in the submit payload, the rollback
+  re-read. The loop's fixup tick, which had been scoped to implement those findings, reduced
+  to four integration tests for the new branches and picker labels aligned with the row format
+  (**L30**).
+- **#355 -> `ffb16b1`** (head `fcc9b70`). Live-session exercise strip plus a per-exercise
+  detail page. Merged last and on top of #356, per yesterday's suggested order, and it merged
+  without conflict. Maintainer fixup: the strip is inert while the runner is not in input mode
+  (rest, summary), selection is keyed by `ProgramExercise.id` through `?programExerciseId=`
+  rather than by exercise id, and an unconfirmed inline draft is parked per row across strip
+  jumps.
+
+**The execution gate held, and became a script.** Zero executions of contributor code on the
+host. Every gate run happened inside an ephemeral isolated container (fresh archive of the
+committed ref, `--network none`, no `.env`, no `~/.config/gh`, no `~/.ssh`, host
+`node_modules` read-only); integration and E2E ran only in CI, which is where the pinned-SHA
+pass 3 comes from. The command had been assembled by hand and then copy-pasted five times,
+which is how a control quietly stops being applied, so it is graduated here into
+`scripts/container-gate.sh` and `scripts/container-run.sh` and documented under "The execution
+gate" in `10-external-contributions.md`, three gotchas included (`npm_config_offline=true` or
+`npx prisma generate` probes the registry; cap vitest at 6 workers or a 5 s component test
+times out; the archive covers the committed tree only) (**L28**).
+
+**Challenged.** Eight independent Opus delta re-reviews, one per fixup delta, every one
+READY/CLEAN before its merge; the #356 contributor delta got two lenses (correctness + threat
+model) because it added a write route. This is not ceremony: the verdicts that authorized
+these merges were written against the pre-fixup SHAs, so without a delta re-review the merge
+would have been pinned to a tree nobody had read - and the re-reviews caught two real
+follow-ups, the chained `X-Forwarded-Host` on #353 and the un-zoned detail page on #351
+(**L29**). Rollback baseline: `autonomy-baseline-2026-09-13`, pushed before the first merge of
+the wave, still the tag to reset to.
+
+**Production bugs surfaced.** None new. **#357** (the `api-get` service-worker cache is never
+purged on logout) remains open and `needs-maintainer`; #352 widens it via `clientsClaim` and
+does not cause it.
+
+**Green gate.** This docs PR passed the local gate on the host (loop-authored code). No
+contributor code was gated on the host at any point.
+
+**One metric.** 7 external PRs in the wave, **7 merged** (2 auto-merged at the vetted tier on
+09-13, 5 under the operator's in-session authorization today), 0 abandoned, 0 reverts, **0
+host executions of contributor code**. 16 review lenses total: 8 initial (09-13) + 8 delta
+(today). 6 maintainer fixup commits, 1 rollback tag, 1 follow-up issue (#357) still open.
+Fixup ticks on Fable: ~273k (#353), ~276k (#352), ~289k + ~297k (#351, two rounds), ~261k +
+~292k (#356, two rounds), ~362k (#355) - about 2.05M. Delta reviews on Opus: ~68k, ~69k, ~96k,
+~73k, ~88k, ~120k, ~79k, ~103k - about 696k. With yesterday's ~837k of initial review, the
+wave cost roughly 3.6M tokens for 7 merged PRs, about 4,600 net lines of contributed product
+code the loop did not write. The shape of that number is the point: most of the spend is
+review and fixup labor on someone else's work, and #356 is the case where doing that labor
+publicly got the *contributor* to do the fixing - the cheapest merge of the wave.
+
+**Deferred.** #357, #348, #320, #300-#304 and the MCP half of #331 stand. **Media:** the
+history calendar joins the captured pages (`docs/screenshots/history.png`;
+`scripts/screenshots.mjs` gained an `openLatestCalendarDay` option so the shot lands on a day
+that actually has sessions rather than on an empty rest day, and aborts loudly if none does).
+Home and progress were re-shot and then reverted on purpose: neither page changed this wave,
+and the fresh home capture lost the coach-insight card, which the demo seed only produces on
+some run dates - a re-shoot that makes the frame worse is not a refresh. **Media debt stands:**
+the recorded clips lag four shipped capabilities (equipment picker, muscle heat map, print
+sheet, and this wave's calendar / inline editing / exercise strip), well past the ~3-batch cap.
+
+---
+
+## 2026-09-30 - the third SHAREN wave: eight fork PRs merged 8/8 on an in-session authorization, fourteen delta reviews, a missed 72 h verdict, and the integration tier moved into a container
+
+**Context.** @SHAREN (vetted tier) opened eight independent fork PRs on 2026-09-16 and 09-17:
+#362 (MCP equipment backfill), #363 (in-session exercise actions), #364 (gym-aware weight
+picker), #365 (in-session equipment weight editing), #366 (barbell loading diagram), #367
+(table metric columns), #368 (MCP gym inventory) and #369 (MCP capability index). Six of them
+touch a hard-block path: `lib/mcp/**` (#362, #368, #369), `prisma/schema.prisma` plus a
+migration (#362), and `messages/**` (#363, #365, #367). Today the operator wrote, in session,
+that there were many new PRs from SHAREN and delegated handling them end to end to the loop.
+That was taken as the explicit in-session authorization for **this wave**, hard-block PRs
+included - the same precedent as 2026-09-14, and the same caveat: **the policy did not change**,
+hard-block paths are still human-merge-only, and the loop's authority for the seven merges
+outside the automatic path is that sentence and nothing else.
+
+**The missed commitment, stated plainly.** `10-external-contributions.md` promises a full
+structured verdict on an external PR within 72 h. These PRs got none until today: the
+commitment was missed by about eleven days, on all eight. No verdict was posted in that
+window. The verdict comments apologise for it; the policy text is unchanged, because the
+promise is right and the loop simply did not keep it.
+
+**Pipeline as run.**
+
+- **Pass 1, mechanical.** Heads pinned, hard-block hits recorded, overlaps mapped:
+  `editable-sets-table.tsx` (#364 / #365 / #367), `session-runner.tsx` (#363 / #365),
+  `messages/*/session.ts` (#363 / #365 / #367), and `lib/mcp/server.ts` (#362 / #368 / #369),
+  the last three all conflicting with `main`'s #371 (`add_workout`).
+- **Pass 2, nine independent Opus lenses in two batches** (MCP: #362 / #368 / #369; session UI:
+  #363-#367). Four lenses each - backdoor / egress, test weakening, correctness, threat model -
+  with correctness split in two for the UI batch. Each lens got the concrete questions the
+  diffs raised (**L27**) and had to name what it read in full (**L26**). Verdicts posted as PR
+  comments. No injection attempt, no egress, no cross-user path, and no weakened test except
+  one loosened assertion on #367.
+- **Fixups.** Maintainer fixup ticks, one git worktree per PR, every execution inside
+  `scripts/container-run.sh` / `scripts/container-gate.sh` plus a new helper for the
+  integration tier (below). Fixups pushed to the contributor's branch; merges pinned to the
+  reviewed SHA with `gh api -X PUT .../pulls/<n>/merge -f merge_method=merge -f sha=`. Each
+  fixup tick ran a mutation check on its own new tests (revert the fix, confirm the tests
+  fail) and reported it (**L36**).
+- **Delta reviews (L29).** Every fixup round got an independent Opus delta review, two lenses
+  when the delta touched the MCP surface: 14 in all (#368 x4, #364 x2, #363 x2, #362 x2, #369
+  x2, #367 x1, #365 x1; none for #366, which merged without a fixup).
+- **Pass 3.** Green CI on each pinned SHA, rollback tag `autonomy-baseline-2026-09-30` pushed
+  before the first merge. Merge order: #366, #367, #362, #364, #363, #365, #368, #369.
+
+**Findings that mattered.**
+
+- **#364** reset its pending value on every parent re-render; snapped the stored weight on
+  open (220 kg became 200, 73 became 72.5 on a plain Apply); and duplicated #366's
+  bar-selection helper and diagram.
+- **#363** said "active workout" in its copy while the actions edit the saved program; a
+  replace skipped confirmation when no working set was logged; a replace left a stale draft.
+- **#365** re-snapped a logged set's weight to the equipment selected for new sets on any
+  edit, RIR-only included; its weight-list parser split on commas, so "22,5" was saved
+  silently as 22 and 5.
+- **#362** had correct ownership guards that no test exercised (removing them would have
+  failed nothing); a Prisma model inserted between another model's doc comment and that model;
+  and it widened write consent silently.
+- **#368** annotated three overwriting tools `destructiveHint: false`; let a prompt-injected
+  client plant an external image URL that later clients would be handed; and widened write
+  consent silently.
+- **#369** hard-coded a tool list that was stale against `main` - its own exact-equality test
+  would have failed after the merge, which is the test doing its job.
+- **The delta reviews paid.** On #363 the delta review caught a regression the fixup itself
+  introduced: the 64 px actions button rendered only in input mode, so the card header jumped
+  about 24 px at every set / rest transition - fixed in a second round before the merge. On
+  #368 it found that an empty `imageBase64` crashed with a raw `TypeError` surfaced to the MCP
+  client - fixed.
+
+**Decisions the loop took under the delegation - flagged for the operator.** These are the
+loop's calls, not the operator's, and each is listed first in `review-digest.md`:
+
+1. **#363 keeps the contributor's semantics:** the in-session actions edit the saved program.
+   The copy now says so and a replace always confirms. A session-scoped override was not
+   built.
+2. **MCP write consent:** the single write toggle is relabelled "Allow changes to saved data",
+   and its description and `docs/chatgpt-mcp.md` name programs, gym inventory and workout
+   history. Separate write scopes need a migration and a default for existing tokens: filed
+   as **#375**, `needs-maintainer`.
+3. **#368:** the external image URL mode was removed from the MCP tool (uploaded bytes or
+   clear only); the REST route is unchanged.
+
+**Two process failures, both absorbed.** A stack that received its sibling through the
+sibling's branch went "dirty" on GitHub once the sibling landed through `main`: no CI on #369,
+and HTTP 405 on #368's pinned merge although its CI was green. Merging `origin/main` into the
+stacked branch fixed it, at one extra CI cycle on two PRs (**L31**). And the temptation to
+merge a stack's second PR on the strength of its superset-tree CI was declined: #364 and #368
+each merged on their own green run first (**L32**). Two late MINORs (#364's wheel nudge on an
+off-grid value, #365's leading-comma token) went to a maintainer follow-up instead of a third
+container round (**L34**): issue #382, implemented by the loop in **#383** (open at the time of
+writing).
+
+**The integration tier left CI-only.** Fixups on the MCP PRs needed their integration tests.
+A helper ran them in a container on an `--internal` docker network whose only other member is
+a throwaway Postgres on tmpfs - a fresh database per run, `prisma migrate deploy`, then
+Vitest, no route to the host or the internet, no credentials. The first run with the unit
+tier's six workers failed on foreign keys, because a forced worker cap overrides the
+integration config's `fileParallelism: false`; one worker fixed it. The helper graduates in
+this PR as `scripts/container-integration.sh` (**L33**).
+
+**CI infrastructure failures.** 8 pushed heads, 18 run attempts, 10 reruns - every rerun for
+the same failure: `toomanyrequests: Data limit exceeded` pulling
+`public.ecr.aws/docker/library/postgres:16-alpine`, at "Initialize containers" of the
+service-container jobs or "Start Postgres" of the smoke job. Zero real CI failures. Attempts
+per head: #367 2, #362 2, #364 3, #363 1, #368 4 on its first head and 3 on the re-merged head,
+#365 1, #369 2. The run's waiter classified the failed step before calling
+`rerun-failed-jobs` (bounded, with a pause); it also learned that the pulls API can report the
+old head for a few seconds after a push (**L35**). The mirror that was L2's fix now fails about
+half the runs: **#381**.
+
+**Green gate.** No contributor code executed on the host at any point. This docs PR passed the
+local gate on the host (loop-authored).
+
+**One metric.** 8 external PRs, **8 merged**, 0 abandoned, 0 reverts: 1 through the vetted
+auto-merge path (#366, squash, no fixup), 7 under the operator's authorization (the six
+hard-block PRs plus #364, which had no hard-block path but three majors and fixups). 9 pass-2
+lenses, 14 delta reviews, 10 fixup / re-merge ticks on contributor branches, 1 maintainer
+follow-up dev tick (#383). 0 host executions of contributor code. Token spend per tick was not
+recorded for this write-up.
+
+**Follow-up issues filed.** #375 (MCP write scopes, `needs-maintainer`), #376 (rate limit and
+body cap on `/mcp`), #377 (one MCP error mapper), #378 (show the sets of a replaced
+exercise), #379 (server-side duplicate exercise check), #380 (weights-only equipment update),
+#381 (CI: the ECR mirror), #382 (small review follow-ups, PR #383).
+
+**Media.** No captured page (home, progress, generator, catalog) changed, so no re-shoot. The
+live-session screen changed a lot - weight picker, actions menu, metric columns, barbell
+diagram - so the recorded session clip is now stale, on top of the clip debt already logged on
+2026-09-14.
+
+## 2026-10-07 - three merges at the per-run cap, and the first unvetted-tier merge the loop decided on its own
+
+**Context.** One external PR and two loop-authored features shipped: **#420** by @Retsumdk
+(unvetted tier, closes #386: clear an exercise's inherited load options only when the gym
+item's stack stops applying to it), **#421** (closes #393: rest timer pause and resume, -15/+15 s
+replacing +30 s, an optional end-of-rest screen flash) and **#422** (closes #405: copy a finished
+workout as text). Three merges is the per-run cap; the run stopped there.
+
+**The delegation.** During the run the operator wrote, in session: "Si il présente aucun risque
+et un intérêt, je veux que tu choisisses de merge, ne me demande pas." ("If it presents no risk
+and is worth having, I want you to decide to merge it; do not ask me.") Unlike the 2026-09-14
+and 2026-09-30 authorizations, this one is **standing**, not scoped to a wave, so it is now
+policy: `10-external-contributions.md` records it, and `CLAUDE.md`, `07-autonomy.md`,
+`CONTRIBUTING.md` and the `ship-pr` skill are aligned with it in this PR. The loop now merges an
+external PR, unvetted tier included, when pass 1 (no hard-block path, injection screen clean),
+pass 2 (every lens clean, no blocking or major finding) and pass 3 (green CI on the pinned SHA)
+succeed and the PR adds value. Unchanged: unvetted code is never executed on the host; a
+hard-block path or any blocking, major or security finding means verdict only (or a
+maintainer-tier follow-up), never a merge; the vetted list is granted by a human only. It is
+still a review process, not a security guarantee.
+
+**#420, the first merge under it.** Pass 1: `lib/gym-equipment.ts`, `lib/gym-loads.ts`, a unit
+test and an integration test - no hard-block path, nothing in the diff or the PR text tried to
+steer the loop. Pass 2: four lenses (egress, test integrity, correctness and conventions, threat
+model), nothing blocking; the only nits were on the PR body (em-dashes, no `Closes` line). Pass
+3: green CI on head `cd3e6ef`. The verdict comment, posted before the instruction, still said a
+maintainer would click merge; after the operator's sentence the loop squash-merged it itself,
+pinned to that SHA, with no human click. The fix adds `itemStackStopsApplying`, so a type change
+the stack never applied under leaves deliberate load options alone (the kettlebell-rack case of
+#324). The contributor declined a backfill of configs already cleared by the old rule, and the
+loop agreed: `GymExerciseConfig` records no provenance, so a backfill cannot tell an inherited
+option list from a deliberate one.
+
+**#421 and #422, loop-authored.** One Opus skeptic each; only minor findings, all fixed on the
+branch before merge. #421: the next-set recommendation shown during a paused rest now assumes
+the recovery runs until now plus the time left, and a fixed sleep in the superset E2E spec was
+removed in favor of waiting on the condition. #422: focus returns to
+the button after the hidden-textarea fallback, the fallback selects correctly on iOS Safari, and
+a cardio set without a value renders a dash.
+
+**Green gate.** Zero host executions of contributor code: #420 was read on the host and tested
+by CI only. #421, #422 and this docs PR passed `bash scripts/verify.sh` on the host
+(loop-authored).
+
+**One metric.** 3 PRs merged, 0 abandoned, 0 reverted (1 external, 2 loop-authored); 1 fixup
+round each on #421 and #422, none on #420. Token spend per tick was not recorded for this
+write-up.
+
+**Promotion proposal (for the human, not applied).** @Retsumdk now has two clean merged PRs:
+#385 (four lenses unanimous, minor findings only, which went to follow-up #386) and #420 (which
+closed that follow-up, four clean lenses, no fixup). The loop proposes adding `Retsumdk` to the
+vetted list in `10-external-contributions.md`. Only a human edits that list; the loop has not
+added the name.
+
+**Lessons.** None new: the run hit no failure mode the playbook does not already cover.
+
+**Media.** No captured page (home, progress, generator, catalog) changed, so no re-shoot. The
+recorded session clip, already stale since 2026-09-30, now also lacks the new rest timer
+controls.
+
+### 2026-10-07 - Retsumdk added to the vetted list
+
+The operator accepted the promotion proposed in the write-up above ("oui"), with one
+condition: every PR is still checked for security problems and attacks. The name was
+added to `docs/loops/10-external-contributions.md` by the loop on that explicit human
+grant. Nothing about the passes changes: the egress and threat-model lenses run on every
+Retsumdk PR, a security finding blocks the merge, and hard-block paths stay human-only.
+
+## 2026-10-09 - the first vetted-tier merge, a duplicate rule that met a built-in template, and a bodyweight goal
+
+**Context.** Three merges, the per-run cap: **#425** by @Retsumdk (closes #379: POST
+program-exercises refuses an exercise already in the workout with a 409), **#427** (refs #426:
+the same rule on the other hand-edit paths) and **#428** (closes #398: a bodyweight goal line on
+the progress chart). #424, the vetted-list addition that #425 ran under, is recorded in the
+2026-10-07 entry above.
+
+**#425 - the first PR under the vetted tier.** The operator's condition when granting the tier
+was that every PR is still checked for security problems and attacks, so the security lens ran
+as it does for an unvetted PR, next to a correctness lens. Both clean: the 409 is reached only
+after both ownership checks (the workout and the exercise), so it cannot be used to probe
+another user's workouts. Merged pinned to head `00c36d9` with no fixup round; the minor notes
+(the PUT replace path, the MCP add tool and the program editor still allowed the duplicate)
+went to follow-up #426 rather than a fixup on the contributor branch (L34).
+
+**#427 - closing #426, and the rule that was too wide.** The loop extended the refusal to the
+PUT that replaces a row's exercise, the MCP add tool and the program editor (which now hides
+exercises already in the workout), with a translated 409 toast. Two defects were caught before
+merge:
+- **Review:** the first PUT check refused any write on a row whose workout already held a
+  duplicate from before the rule, so a targets-only edit of a legacy duplicate returned 409. The
+  check now runs only when the exercise changes.
+- **CI:** the draft also deduped repeated rows in program generation. The integration test that
+  builds every built-in template failed: 5/3/1 Boring But Big repeats the main lift in one
+  workout on purpose. The generation dedupe was reverted, a test pins that generation keeps a
+  deliberate repeat, and the unique constraint under discussion was dropped. The root cause is
+  the live runner sharing one set pool per exercise, filed as #429 (open). **L37.**
+
+**#428 - bodyweight goal.** An additive migration (one nullable `User.bodyweightGoalKg`), the
+goal set on the bodyweight card in the user's unit, backup format v6 with older backups still
+importing. Two review rounds: (1) the first version inferred the direction (cut or bulk) from
+the window's first weight, so a goal set the other way after a cut read as "reached"; the status
+is now computed from the distance to the goal only. (2) The trend was shown by color only; it
+now says "moving toward / away from your goal" in words, after an arrow was tried and dropped
+because it pointed the wrong way relative to the color when the weight crossed the goal.
+Rollback tag `autonomy-baseline-2026-10-09` (at `98cc2ba`) was pushed before the merge, as for
+any migration.
+
+**Green gate.** Zero host executions of contributor code: #425 was read on the host and tested
+by CI only. #427, #428 and this docs PR passed `bash scripts/verify.sh` on the host.
+
+**Process incident.** Two review subagents ran `git checkout` during the run, one in the main
+checkout and one in another tick's worktree, detaching that tick's `HEAD` mid-work. No commit
+landed on `main` and nothing was lost, but it is the L15 race with a reviewer as the second
+writer. **L38**, graduated into the `ship-pr` skill and `06-orchestration.md`.
+
+**One metric.** 3 PRs merged, 0 abandoned, 0 reverted (1 external, 2 loop-authored); #425 with
+no fixup, #427 with one review fix and one CI-driven revert of part of its own change, #428 with
+two review rounds. Token spend per tick was not recorded for this write-up.
+
+**Lessons.** L37 (check a no-duplicates rule against the built-in templates and data first) and
+L38 (reviewers never switch a shared checkout).
+
+**Media.** The progress page, one of the captured pages, changed (the goal line and the goal
+status on the bodyweight card), so `docs/screenshots/progress.png` is now stale: screenshot debt,
+not re-shot in this run. The recorded session clip debt from 2026-09-30 and 2026-10-07 stands.
+
+## 2026-10-13 - the first external merge on a hard-block path, and the hard-block list split in two
+
+**Context.** Four merges: **#432** by @Retsumdk (vetted tier, closes #377: every MCP tool
+handler is registered through `guardToolHandler`, and Prisma known-request and validation
+errors are mapped to fixed wording instead of reaching the client raw), then three
+loop-picked merges at the per-run cap: **#434** (closes #433, the follow-up to #432: the
+remaining Prisma error classes - unknown request, initialization, Rust panic - map to
+"Server error."), **#435** (closes #404: favourite exercises) and **#436** (closes #394:
+duplicate a program or a workout, save a finished session as a workout). #432 sits outside
+the cap: it was merged on an explicit operator instruction, not picked by the loop.
+
+**#432 - the first external PR on a hard-block path merged by the loop.** The PR touches
+only `lib/mcp/**`, then a hard-block path, so under the policy of the day it stopped at a
+verdict. Two Opus lenses ran, the security lens first (egress and backdoor, plus the threat
+model of the error mapping: does any branch still hand the caller a raw message, does the
+guard swallow a deliberate error the server raises on purpose), then correctness. Both
+clean; the verdict was posted. The operator then wrote, in session, quoted verbatim: "T'as
+fait un test de sécurité, on a aucun risque si c'est le cas, tu merges toi, ça me convient."
+In English: "You ran a security test; if so, we run no risk; you merge it yourself, that
+suits me." The loop pushed the rollback tag `autonomy-baseline-2026-10-13` (at `a150458`,
+the pre-merge `main`) and merged pinned to head `deb1029`. The one gap the lenses noted - the
+other Prisma error classes still passed through - went to follow-up #433, written by the
+loop on its own branch (L34), not as a fixup on the contributor's.
+
+**The policy extension.** Right after #432 the loop proposed turning that one-off into a
+rule, and the operator confirmed it ("ok ça me va", "ok, that works for me"). The
+hard-block list in `10-external-contributions.md` is now two groups. **Group A**,
+security-sensitive code (`lib/mcp/**`, `lib/auth*`, `lib/api.ts`, `lib/rate-limit*`,
+`app/api/mcp-tokens/**`, the bulk-data routes, `lib/llm/**`, `lib/prompts/**`, Prisma schema
+and migrations, `messages/**`, `i18n/**`): the loop may merge an external PR touching it when
+every pass is clean, the egress/backdoor and threat-model lenses are both clean, and a
+rollback tag is pushed before the merge. **Group B**, paths that steer the loop itself or the
+build and supply chain (`.github/**`, `scripts/**`, `.claude/**`, `CLAUDE.md`,
+`docs/loops/**`, container, ignore and env files, `middleware.ts`, dependency manifests and
+lockfiles, executable configs, `.coderabbit.yaml`): human-merge only. Unchanged: unvetted
+code is never executed on the host (and no external code touching either group runs
+locally, container included); the vetted list is granted by a human only; any security,
+blocking or major finding means no merge. `CLAUDE.md`, `07-autonomy.md`, `CONTRIBUTING.md`
+and the `ship-pr` skill are aligned in this write-up's PR. Not changed: an adopted external
+issue whose implementation touches a hard-block path is still a human task.
+
+**#434 - closing #433.** Small and loop-authored on `lib/mcp/errors.ts` (maintainer tier,
+so the charter applies, not the hard-block list): the three remaining Prisma classes now log
+server-side and return "Server error.", with unit tests for each class. An initialization
+error can name the database host, which is why it is worth having.
+
+**#435 - favourite exercises.** An additive migration (`Exercise.isFavorite`, default
+false), `PATCH /api/exercises/[id]` with a strict boolean schema, backup format v7 (older
+backups still import), a favourites section at the top of the catalog and favourites first
+in the in-session add and replace pickers. Rollback tag `autonomy-baseline-2026-10-13b` (at
+`dd0fcf7`) was pushed before the merge, as for any migration. Three review rounds, all on
+the catalog star: (1) starring moves the row to another section, which remounts it and lost
+keyboard focus - focus now follows the star; (2) a fast double tap could land on the
+neighbouring row's star once the list reordered - only one star save runs at a time across
+the whole list; (3) a failed save rolled back to "not favourite" rather than to the previous
+override - the rollback now restores the previous value.
+
+**#436 - duplicate and save as workout.** A copied program starts inactive with no end
+date; a copied workout lands at the end of its program; a finished session becomes a
+workout in a program the user picks, built from the working sets actually done. Copies keep
+every `ProgramExercise` column - the copy is built by omission, and a unit test checks it
+against the generated column list, so a column added later is copied without a code change
+- and keep deliberate repeats such as 5/3/1 Boring But Big's main lift (L37). Review fixes:
+the copy name is built from the stored name (never its display translation) plus the
+localized suffix, truncated to 120 characters without halving an emoji; the copied program's
+`endDate` is null. **CI catch:** the three new `[id]` routes had cross-user tests but were
+missing from `COVERED_ELSEWHERE` in the ownership coverage ratchet, which the default gate
+does not run (L40). **Sibling catch:** #435 merged first and changed the `Exercise` type, so
+#436's earlier green no longer described what would land; `origin/main` was merged into
+#436, re-gated and re-run on CI before its merge (L39).
+
+**Green gate.** Zero host executions of contributor code: #432 was read on the host and
+tested by CI only. #434, #435, #436 and this docs PR passed `bash scripts/verify.sh` on the
+host. This write-up also confirmed L41: in a nested worktree under `.claude/worktrees/`,
+`npm run lint` failed with the `@next/next` plugin conflict until `.eslintrc.json` got
+`"root": true`; with it, the full default gate is green from the nested worktree.
+
+**One metric.** 4 PRs merged, 0 abandoned, 0 reverted (1 external under explicit operator
+instruction, 3 loop-authored at the per-run cap). Fixup work: none on #432 (its gap went to
+#434), three review rounds on #435, one review round plus one CI round and one re-gate after
+merging `main` on #436. Token spend per tick was not recorded for this write-up.
+
+**Lessons.** L39 (a shared-type merge invalidates a sibling's CI), L40 (a new `[param]`
+route joins the ownership ratchet in the same PR) and L41 (`"root": true` for nested
+worktrees).
+
+**Media.** Three user-visible pages changed: the exercise catalog (stars and the favourites
+section; `docs/screenshots/catalog.png` is a captured page, so it is now stale), the program
+detail page (duplicate actions, not a captured still; the `program.gif` clip predates them)
+and the history session detail page (Save as a workout; `history.png` captures the calendar,
+which did not change). Not shot in this run: screenshot debt now covers progress (2026-10-09) and catalog, and the recorded
+session clip debt from 2026-09-30 stands, past the ~3-batch cap; a media run is due.
+
+## 2026-10-13 (afternoon) - the roadmap's first slices: a measured baseline, a merge gate that needs review evidence, a test database that sets itself up
+
+**Context.** The operator committed an overview and an implementation roadmap
+(`docs/loops/README.md`, `docs/loops/11-autonomous-development-roadmap.md`, #438): make the
+maintenance measurable first, then move rules from prose into code. The loop worked the
+first slices the same day. Merged, in order: **#438** (roadmap, operator-authored), **#439**
+(M1 run records and baseline), **#440** (launch video v2, operator), **#442** (M2 merge
+gate), **#443** (M1 usage from transcripts), **#444** (launch video v3, operator), **#441**
+(M2 test database bootstrap), **#447** (L42, unit tier under load), **#445** (closes #381,
+CI Postgres image), **#449** (M2/M4 review records), and **#448**, a PreToolUse hook that
+refuses HEAD-moving git commands from subagents in checkouts they do not own. #448 changes
+`.claude/settings.json` and every agent session's Bash calls, so the loop asked first; the
+operator confirmed ("Merge it") and it merged through the gate on its ready record (head
+`d16a427`), the first PR to go through the review-record rule end to end: a needs-changes
+record on head `61a7125` refused it; the fixup push to `d16a427` voided that record (the gate
+counts only records for the approved head, which is L29 made mechanical), and the ready
+record on `d16a427` let it through.
+
+**What shipped.**
+- **Baseline (#439, #443).** Versioned Zod records under `automation/records/`, rebuilt
+  from public GitHub data for 79 PR runs since 2026-08-14: 75 merged, 2 closed unmerged, 2
+  open; 0 reverted over the 46 merged runs whose 14-day window has closed, 3 with a fix
+  follow-up citing them. #443 adds what GitHub cannot show, from local Claude Code
+  transcripts: tokens by kind, summed session time and an API-list-price cost estimate for
+  32 of 79 runs, each a lower bound. Loop-authored: known for 16 of 50 merged runs, median
+  $1.69. External: known for 15 of 25, median $5.78, which is the maintainer's review,
+  fixup and integration work on someone else's PR. Orchestrating sessions ($111.19, 32% of
+  the retained total) and unattributed subagents ($99.28, 29%) stay outside any run. Human
+  interventions and agent attempts stay unknown for all 79 runs.
+- **Merge gate (#442, #449).** `automation/publish/merge.ts`, run by `ship-pr` from a
+  detached worktree of freshly fetched `origin/main`, merges only at the approved head SHA
+  when the five required checks succeeded on it, from the pinned CI app and one check
+  suite. #442 merged itself through the one bootstrap exception it named (a dry run of its
+  own gate, then a pinned PUT). Since #449 the gate also needs a structured review record,
+  posted as a PR comment from a maintainer account (numeric user id), for that head and
+  the PR's `base.sha`; the latest record of every reviewer must be ready. A fixup or a
+  rebase therefore voids the old review mechanically (L29). Limit, stated in the roadmap:
+  the gate proves review evidence exists for the exact commits, not that the reviewer was
+  independent, and it runs with the caller's own token.
+- **Test database (#441).** `verify.sh --full` starts, waits for and migrates the test
+  Postgres under the existing lock, behind a URL guard (15 self-test cases). Lessons L4 and
+  L23 are resolved and the manual step is gone from `CLAUDE.md` and the skills. Validated
+  with Docker: from a wiped container 28 migrations applied, unit 1376, integration 372,
+  E2E 23; a second fresh worktree reused the container and passed integration.
+- **Unit tier under load (#447, L42).** Profiled instead of raising timeouts:
+  `formatWeight` built an `Intl.NumberFormat` per call. One formatter per configuration and
+  a local worker cap (half the cores) took the slowest test from a 5.2 s timeout to 3.0 to 4.0 s
+  (three runs) at load about 20.
+- **CI Postgres (#445, closes #381).** 30 of 115 CI attempts over the last 100 runs (26%)
+  had died at the ECR mirror's `toomanyrequests`; 37 of 37 failed pull logs said so. The
+  image is now pinned by digest and restored from the Actions cache; on PR #445's own run,
+  attempts 2 and 3 contacted no registry.
+
+**Review rounds and the catches worth keeping.** Every loop PR had an independent Opus
+review before merge, and every one of them changed the code.
+- **#439** (two rounds): bot reviews were counted as human reviews, inflating the review
+  figure; they are now reported apart (31 of 75 bot, 22 of 75 human or posted verdict, 10
+  bound to the final head). The delta review found the report did not say it included two
+  PRs still open at collection, #439 itself among them.
+- **#443** (one round, nine findings F1 to F9): per-run cost had to be framed as a lower
+  bound with its share of all retained usage; a branch seen in the main checkout was being
+  taken as attribution evidence. The stricter rule moved known usage from 34 to 32 runs.
+- **#442** (two rounds): `automation/**` was missing from the human-merge-only list, so an
+  external PR could have edited the gate that grades its own merge; the gate ran from the
+  candidate's checkout; any app's check could count. Fixed: group B, a fresh `origin/main`
+  worktree, a pinned app id and a single check suite.
+- **#441** (one round): two green `--full` runs from the same folder could not show that
+  compose named its project after the folder while the container name was fixed, so a second
+  worktree would collide. One pinned project now serves every checkout (L43).
+- **#447** (one round): the half-cores cap only slowed CI's dedicated 4 vCPU runners; CI
+  keeps Vitest's default.
+- **#445** (one round): each pull is bounded to 5 minutes; L2 says how to clear a cache entry
+  that does not match the pin.
+- **#449** (two rounds; the first and the last review were posted as records, the delta
+  review in between was not): one lens's later
+  ready record could clear another lens's blocking record, and a test asserted it; then an
+  edited needs-changes record was dropped as invalid, erasing its stop. Fixed: latest record
+  per reviewer, all ready; an edited or broken record refuses the merge (L44).
+- **#448** (two fixup rounds, three reviews, merged): round one found the hook blocked the operator's own session
+  and three skills; round two found that reading `agent_type` as "subagent" would lock out a
+  main session started with `claude --agent`, and that the documented gate cleanup was
+  refused. It now keys on `agent_id` only.
+
+**Process failures absorbed.**
+- **L33 repeated.** An integration-tier run went out with `VITEST_MAX_WORKERS` set, the
+  variable that overrides the integration config's `fileParallelism: false` and lets test
+  files truncate each other's tables. Its red said nothing about the change; L42's status line, corrected in #447's fixup, now states that any
+  value above 1 must never reach the integration tier.
+- **A reviewer moved another tick's checkout.** A review subagent ran `git checkout --detach`
+  in a worktree it did not own and moved a dev tick's `HEAD` mid-work: L15 and L38 recurring
+  despite both being in the skills. Prose is not a control; #448 is the response.
+- **Machine overload.** With several agents, CI watchers and a Docker database on 12 cores
+  (load 16 to 33), the unit tier timed out in at least five gate runs (fixed in #447) and two
+  `--full` runs failed only at E2E with `ERR_INSUFFICIENT_RESOURCES` at load about 20. The
+  second is a concurrency-limit problem for roadmap M2, not fixed here.
+- **ECR pull reruns.** Until #445 landed, red CI was read step by step and rerun only when the
+  failed step was the image pull (L35).
+
+**Green gate.** `bash scripts/verify.sh` before each loop PR's merge. Two PR bodies record
+the load flake on the way (#441: unit timeouts at load 33 on its first push, before its
+Docker validation; #443: one timeout, the unit tier then green with two workers); both are
+the L42 class #447 fixed. CI ran all five jobs on every merged head.
+
+**One metric.** 11 PRs merged (8 loop-authored, 3 operator: #438, #440, #444), 0 abandoned,
+0 reverted. Review-driven fixup rounds: 12 across the 8 merged loop PRs (#439, #442, #449
+and #448 two each; #443, #441, #447, #445 one each). Token spend
+for this batch was not extracted; the baseline's medians above cover runs up to #439.
+
+**Lessons.** L42 (#447). New: L43 (a proof from the authoring folder cannot see a clash
+between folders) and L44 (review a control through the control, and ask whether one actor
+can clear another's stop), graduated into `implement-issue` and `ship-pr`.
+
+**Media.** No app page changed. The launch video in the README was replaced twice by the
+operator (#440, #444: now a 92-second narrated presentation). Screenshot and clip debt from
+the morning entry stands.
+
+## 2026-10-14 - a usage ledger, local limits, a public evidence page, and an eval containment PR that ended by narrowing its claims
+
+**Context.** The operator's standing direction since 2026-10-13: push the roadmap
+(`11-autonomous-development-roadmap.md`) as far as possible, then showcase it. Merged, in
+order: **#451** (M1 run-time usage ledger), **#452** (M3 eval harness, paid agent disabled),
+**#454** (M2 heavy-work slots and subagent dispatch limit), **#456** (#454 follow-ups),
+**#457** (public evidence page) and **#455** (closes #453, eval containment). Every merge
+went through the merge gate on a ready review record for its final head.
+
+**What shipped.**
+- **Usage ledger (#451).** A hook (`automation/hooks/record-usage.cjs`) on `SubagentStop`,
+  `SessionEnd` and `UserPromptSubmit` appends numbers only (tokens by kind and model,
+  response counts, PR numbers named in the task prompt, hashed branch names, prompt counts,
+  never text) to `~/.local/share/gymcoach-runs/ledger.jsonl`; `automation/ledger/` turns it
+  into the same per-run records as the transcript scan of #443.
+- **Eval harness (#452).** `evals/maintainer/`: a versioned task format, three dev tasks
+  replayed from frozen snapshots of real fixes, hidden graders from the fix commits, and
+  harness self-check agents (`dry`, `reference`, `broken`, `tamper`). The paid `claude`
+  agent shipped hard-disabled after review (see below), tracked in #453.
+- **Local limits (#454, #456).** `verify.sh` takes one of `GYMCOACH_HEAVY_SLOTS`
+  machine-wide `flock` slots; a session may run at most `GYMCOACH_MAX_SUBAGENTS` (default
+  3) subagents, with an optional token budget from the ledger. #456 raised the idle
+  liveness window from 15 to 60 minutes after measuring real silent gaps of up to 46
+  minutes, and polls only the transcript size while it settles.
+- **Evidence page (#457).** `docs/loops/evidence.md`: the 2026-10-13 baseline with its
+  denominators, the controls now in code, verifiable review catches and reproduction
+  commands, with no improvement claim.
+- **Eval containment (#455).** The agent container sits on an internal network whose only
+  exit is a proxy that allows `api.anthropic.com:443`; grading runs in throwaway containers
+  (`--network none` for unit, an internal network with a throwaway Postgres for
+  integration); only regular source files under the application roots are copied from the
+  agent (an allowlist); the Prisma schema and client come from the base; tools run as node
+  scripts with an empty `NODE_OPTIONS`; and a canary in every vitest run records the test
+  framework's functions before any agent code loads and fails the run if one changes.
+  Isolation probe: 62 checks, exit 0, no model call. Final replays: `reference` passes all
+  three tasks, every other self-check agent fails them.
+
+**Review rounds and the catches worth keeping.**
+- **#452** (two fixup rounds, three records). The first review found the agent would load
+  the snapshot's project settings (which allow `git push`) and that preserved tests and
+  configs were graded as the agent left them. The second was blocking: from inside the
+  agent container, `host.docker.internal:2375` answered as the unauthenticated Docker
+  Desktop engine API, so an agent could start a container mounting any host path. The
+  paid agent was disabled outright and #453 filed; the operator was told to untick
+  Docker Desktop's "Expose daemon on tcp://localhost:2375 without TLS".
+- **#454** (one fixup round). A missed `SubagentStop` left a running entry for 12 hours,
+  and three such leaks would refuse every Agent call for good. Entries now count only
+  while the subagent's transcript is recent.
+- **#457** (one fixup round). The page's diagram routed reserved paths from the merge gate
+  to a human; the gate has no path check, that routing is policy. Corrected.
+- **#451** and **#456** merged on their first record (minors only; #456's two README minors
+  are fixed in this write-up).
+- **#455** (six hardening reviews, then two docs rounds; eight records, the last ready).
+  Each of the six hardening reviews was needs-changes with a new way for agent code to pass
+  an incomplete fix: a writable grading tree during `prisma generate`; a generator opened
+  on the same line as a closing brace and hashes taken after generate; a lone carriage
+  return ending a comment and an `.npmrc` whose `node-options` npm copies into
+  `NODE_OPTIONS`; a nested `package.json` imports alias and `expect.extend` from
+  `messages/en`; matchers made lenient only for strings, spies or test callers. The fixes
+  moved from denylists to an allowlist (L45) and then to the identity-recording canary.
+  The sixth review confirmed the round-5 cheats were caught and found two more: a built-in
+  outside the hand-picked record, made to misbehave only for callers at hidden-test paths,
+  and test hooks reached through `globalThis`, which the lexical hook rule did not match.
+  The orchestrator had announced before that round that it would be the last, and kept
+  it: no seventh hardening round. The README, the roadmap, L45 and the
+  `PAID_AGENT_ENABLED` comment now call the canary a tripwire, not a guarantee, and list
+  exactly what it records; both bypasses are residual risks filed as #468 (described
+  without exploit code). The review of that docs round still found two overclaims (a
+  README sentence and the comment an operator reads before enabling the paid agent); the
+  next record was ready. The paid agent stays hard-disabled until #468 is closed or the
+  operator accepts those risks, plus the credential-risk acceptance and a budget, and any
+  paid result gets a diff review of the agent's patch.
+
+**Process failures absorbed.**
+- **A hardening race.** #455 took six hardening rounds and about 19 hours open. The
+  bypasses were real, but each round fixed the last one found; L46 now caps such races
+  and graduates into `ship-pr`.
+- **L42 under load.** Gate runs still saw the known `editable-sets-table` unit timeout at
+  load about 12 (two `verify.sh` runs on #455's round 4); green alone and on rerun.
+
+**Green gate.** `bash scripts/verify.sh` green before each merge; CI ran all five jobs on
+every merged head.
+
+**One metric.** 6 PRs merged (all loop-authored), 0 abandoned, 0 reverted. Review-driven
+fixup rounds: 11 (#452 two, #454 one, #457 one, #455 seven: five hardening, two docs).
+Token spend, from the new ledger (subagents only, attributed by a PR number in the task
+prompt, API-list-price estimate, a lower bound: orchestrating sessions and unattributed
+subagents not counted, and the ledger only started when #451 merged, partway through
+#452): #452 $10.99 (4 subagents), #454 $15.13 (4), #455 $106.21 (14), #456 $0.41 (1), #457
+$1.41 (2); #451 itself predates the ledger. Eight subagent lines named no PR ($27.59).
+
+**Lessons.** L45 extended through #455's round 6 (in #455). New: L46 (cap an adversarial
+hardening race; narrow the claim and file the rest), graduated into `ship-pr` step 4.
+
+**Media.** No app page changed; no screenshot or clip work this batch.
+
+## 2026-10-19 - a stale base refused, changelog fragments, an unvetted MCP PR on a hard-block path, and the issue list cut to 20
+
+**Context.** Since the 2026-10-14 write-up (#469), in merge order: **#470** (@Retsumdk,
+weights-only equipment save, closes #380), **#446** (docs), **#472** (#470 follow-ups,
+closes #471), **#474** (repeated-exercise blocks, closes #429), **#473** (gate runs in the
+ledger, roadmap M1), **#477** (@f1dot4, MCP bodyweight update), **#476** (last-done line,
+closes #459), **#481** and **#483** (base-stale gate and record carry-over, roadmap M2,
+closes #479, #482), **#485** (#477 polish, closes #478), **#486** (#476 follow-ups, closes
+#480), **#488** (@Retsumdk, coach context per block, first item of #475), **#487**
+(shared-device cache purge, closes #357), **#489** (`/mcp` body cap and write rate limit,
+closes #376), **#491** and **#492** (changelog fragments, lesson L47). Every merge went
+through `merge.ts`. #473, #474 and #476 merged on ready records whose base was stale,
+before #481 added the base-stale refusal (#476 merged 27 minutes before it). #486, #487
+and #488 merged on records carried over a git-proven pure base update. The rest merged on
+records for their exact final head and base.
+
+**External work.** #477 is from an unvetted contributor and touches group A paths
+(`lib/mcp/**`): it merged after every pass was clean, the security lenses included, with
+the rollback tag `autonomy-baseline-2026-10-19` pushed first (at `8961054`, the #473
+merge). Its follow-ups (#478) were the loop's own PR, #485. #470 and #488 are from the
+vetted @Retsumdk.
+
+**What changed in the loop.**
+- **Base-stale refusal (#481, #483).** The gate refuses a PR whose base is not the live
+  tip of `main`, and carries records only across a pure base update proven with git. Two
+  needs-changes records on #481 before the ready ones; #483 took the round-2 minors (NUL
+  separated `ls-tree`, an absent record base counts as not on `main`).
+- **The cost it exposed (L47).** In the #485-#489 wave every PR edited the same lines of
+  `CHANGELOG.md`, so each merge left the next PRs with a conflict: 3 hand-resolved merges
+  (#487 once, #489 twice) and 5 re-attestation rounds (#489 holds six records). #491 moved
+  entries into `changelog.d/` fragments; #492 fixed a re-run guard that could drop a
+  one-line fragment.
+- **A slip the gate caught.** On #492 the record post failed on a transient GitHub API
+  error; the gate refused with `no-review` and the merge waited for the re-posted record.
+  No new lesson: the control worked as designed.
+- **Open-issue cap (operator directive, 2026-10-19).** The tracker is kept at 20 or fewer
+  open issues. The backlog was triaged down that day (18 open at this write-up); ideas not
+  planned for now were closed and listed in the parked backlog #484. Now in
+  `03-triage-loop.md` and the `triage` and `ideate` skills.
+
+**Green gate.** `bash scripts/verify.sh` ran green locally before the merge of each
+maintainer and vetted PR; #477 (unvetted) was never run locally, only in CI. CI ran all five
+jobs on every merged head. Ledger count: `verify` lines whose end time is strictly after the
+#473 merge (2026-10-17T17:23:13Z), excluding this write-up's own run: 21 lines, 19 green
+(one `--full` run interrupted, exit null; one `--full` run failed, exit 1).
+
+**One metric.** 16 PRs merged (12 loop-authored, 3 external, 1 docs), 0 abandoned, 0
+reverted. Token spend, from the ledger (subagents only, attributed by one PR number in the
+task prompt, API-list-price estimate, a lower bound): #481 $8.11, #485 $5.41, #473 $3.58,
+#476 $2.72, #477 $1.65, #483 $1.58, #491 $1.54, #487 $1.51, #489 $1.51, #474 $1.45, #486
+$0.79, #472 $0.71, #488 $0.64, #446 $0.34; one subagent named #485 and #489 ($2.43); nine
+named no PR ($31.14); #470 and #492 have no attributed subagent line.
+
+**Lessons.** L47 (in #491). No new lesson in this write-up.
+
+**Media.** The live-session card gained one muted text line (#476); no captured page
+(home, progress, generator, catalog) visibly changed, so no screenshot or clip work.
+
+## 2026-10-26 - German from a new contributor, the #468 canary bypasses addressed, a self-hosting guide, and contributor etiquette
+
+**Context.** Since the 2026-10-19 write-up (#493), in merge order: **#494** (offline sets
+scoped to their account, closes #490), **#495** (repeated-block follow-ups, closes #475),
+**#497** (@f1dot4, German interface), **#498** (#497 follow-ups), **#499** (@f1dot4,
+German exercise names), **#500** (#499 follow-ups), **#501** (fail-closed `test-globals`
+screen, #468 part b), **#503** (canary checks from inside the hidden tests, #468 part a),
+**#504** (@Retsumdk, branch tests for #501, closes #502), **#507** (self-host compose
+passes every provider variable), **#508** (rate-limit client IP from the right end of
+`X-Forwarded-For`), **#505** (@anhaoXie, self-hosting guide and FAQ, closes #413),
+**#509** (#505 follow-up, snippets run against compose), **#510** (@f1dot4, `exerciseId`
+in week summaries) and **#511** (#510 changelog wording). Every merge went through
+`merge.ts`.
+
+**External work.** Four PRs from unvetted contributors (#497, #499, #510 by @f1dot4,
+#505 by @anhaoXie), none run locally, only in CI. #497 (`messages/**`) and #499
+(`i18n/**`) touch group A paths: each merged on clean passes with the security lenses
+included, after a rollback tag (`autonomy-baseline-2026-10-21` at `c5e6400`, then
+`autonomy-baseline-2026-10-21b` at `b34d4f8`). #510 took two rounds: the branch still
+carried the already merged #499 commit, so it conflicted with `main`, and an assertion was
+missing; the contributor rebased and added it. #505 took three rounds; its reviews found
+two app bugs, fixed by the loop in #507 and #508 (L52). #504 is from the vetted @Retsumdk;
+the loop resolved its merge conflict on the fork branch. A new contributor (@sapatmohit)
+claimed the Spanish, Portuguese and Italian catalogs on #414 and was welcomed.
+
+**What changed in the loop.**
+- **#468, both canary bypasses addressed (#501, #503).** #501 took six review rounds (10
+  needs-changes records of 12) before its screen failed on whole classes instead of names
+  (L48). On #503 the safety classifier stopped the author and the adversarial reviewer
+  while they wrote exploit code; a read-only reviewer that describes routes in prose
+  still found two blocking holes (L49). A review subagent ran mutation checks in the
+  author's worktree mid-work (L50). The canary stays documented as a tripwire with listed
+  residual risks; #468 stays open for the operator to accept them, and
+  `PAID_AGENT_ENABLED` stays `false`. Follow-up tests are tracked in #506.
+- **Contributor etiquette (operator directive, 2026-10-22).** On #505, after #507 and #508
+  merged while the contributor was revising, the operator asked not to overtake a new
+  contributor or call their work obsolete, but to merge and fix after (L51). Applied on
+  #505 (last breaker as a one-click suggestion, polish in #509) and #510 (wording in #511).
+  Now in `10-external-contributions.md` ("Verdict etiquette").
+
+**Green gate.** `bash scripts/verify.sh` ran locally before the merge of each maintainer
+PR; #497, #499, #505 and #510 (unvetted) ran only in CI. CI ran all five jobs on every
+merged head. Ledger count: `verify` lines whose time is after the #493 merge
+(2026-10-19T18:40:47Z), excluding this write-up's own run: 30 lines, 26 green, 4 failed
+(exit 1, all on the default tier, each followed by a green run within ten minutes and before the next merge).
+
+**One metric.** 15 PRs merged (10 loop-authored, 2 of them docs; 5 external), 0
+abandoned, 0 reverted. Token spend, from the ledger (subagents only, attributed by one PR
+number in the task prompt, API-list-price estimate, a lower bound): #503 $15.10, #501
+$14.48, #505 $4.31, #497 $4.29, #494 $2.46, #495 $2.05, #510 $2.00, #508 $0.98, #499
+$0.53, #504 $0.52, #511 $0.32; eight subagents named no PR ($60.51); #498, #500, #507 and
+#509 have no attributed subagent line.
+
+**Lessons.** L48 to L52, graduated into `ship-pr` step 4 (L48, L49, L50) and
+`10-external-contributions.md` (L51, L52).
+
+**Media.** No captured page (home, progress, generator, catalog) visibly changed in the
+English interface, so no screenshot or clip work.
+
+## 2026-11-10 - seven interface languages from two new contributors, a security hardening pass, free exercise switching, and RPE
+
+**Context.** Since the 2026-10-26 write-up (#512), in rough merge order, grouped by topic: **#513**, **#516**,
+**#518** (@sapatmohit, Spanish, Portuguese and Italian, part of #414) with wording
+polish in **#515**, **#519**, **#520**; **#517** (review lens routing in the merge gate,
+roadmap M4); **#522** (@sapatmohit, decimal comma in the plate list, closes #514) and
+**#526** (the same in the equipment editor); **#523** (@Retsumdk, graded-declaration
+self-check, part of #506); **#530** (dependency upgrades for published advisories) and
+**#531** (rate limit on the coach debrief, JSON body caps, rate-limiter bounds, security
+headers), from the 2026-10-27 audit; **#532**, **#535**, **#537** (@sapatmohit, Dutch,
+Polish and Turkish, closes #527) with polish in **#534**, **#536** and **#538**
+(locale-aware search); **#540** (ideation scan record); **#541** (@f1dot4, sets shown
+twice after a reload mid-workout); **#545** (@XiaoMingMingBai, Simplified Chinese,
+closes #525); **#533** (@Retsumdk, the self-check scans code, not text); **#546** (CI
+runners pinned to ubuntu-24.04 after `ubuntu-latest` moved to 26.04 and the Postgres
+digest guard refused the cached image); **#543** (@f1dot4, Podman support in
+`scripts/test-db.sh`); **#547** (@Retsumdk, bracket access); **#544** (@f1dot4, free
+exercise switching, part 1 of #542) and **#548** (its follow-up); **#549** (@Retsumdk, a
+keyword is not a bracket receiver); **#550** (RPE effort scale, closes #390).
+
+**External work.** 15 of the 29 PRs are external. @sapatmohit (unvetted) sent seven, six
+of them interface languages in three days; each language PR touches `messages/**` and
+`i18n/**` (group A) and merged on clean records with the security lenses and the
+translation-quality lens, after a rollback tag (`autonomy-baseline-2026-10-26` to
+`-2026-10-28c`), and the loop's wording polish followed each one rather than a further
+round on the contributor's branch (L51). @XiaoMingMingBai (unvetted) delivered
+Simplified Chinese as offered in #525, on the first review round, after the tag
+`autonomy-baseline-2026-10-31`. @f1dot4 sent three: #541 took two rounds (the first
+version deleted unsynced edits too), #543 one. #543 changes `scripts/test-db.sh`, a group
+B path that `verify.sh --full` runs: it was merged on 2026-11-03 only after the operator's
+explicit go-ahead in session (group B stays human-decided), and it heads the reading list
+in the digest. @Retsumdk
+(vetted) continued #506 in four small test-only PRs, three of them (#533, #547, #549) with a
+mutation table.
+
+**#544, merge then fix ourselves.** The correctness and tests lens returned needs-changes
+three times (2026-10-31, 11-02, 11-03), and the contributor answered each round within
+two days. The fourth round was again a needs-changes record (1 major): the only open point was
+that the tests did not yet prove the rest guards. The operator asked to stop requesting changes and finish it ourselves:
+the reviewer confirmed the product code by reading and regraded the gap to minor on the
+same head, #544 merged on ready records after the tag
+`autonomy-baseline-2026-11-06`, and #548 the same day added the proving tests, a fix for
+a rest change lost when it landed in the same tick as another exercise's expiry (ref and
+state now written together), and the resting badge label in nine languages. Now in
+`10-external-contributions.md` ("Stop asking after about two rounds", L53).
+
+**This cycle's loop (2026-11-10).** Ship first: #549 (vetted, test-only) merged on clean
+correctness/tests and security/threat-model records. Triage and ideation were skipped:
+the tracker was at its 20-issue cap, so there was nothing to file and an open issue to
+take instead. Implement: #390 became #550 (one additive `User.effortScale` column,
+storage stays RIR, backup format v9). Review: three lens records (correctness and tests,
+security and threat model, translation quality), all ready with minors and nits only.
+Merge through `merge.ts`. The reviewers' minors go to a follow-up PR, not part of this
+write-up.
+
+**What changed in the loop.**
+- **Review lenses are checked, not chosen (#517, roadmap M4).** The gate now computes the
+  required lens groups from the changed paths (read with git at the approved SHA) and the
+  author's tier, and refuses when the ready records do not cover them. Every merge since
+  #517 went through it.
+- **CI image drift (#546).** A runner image change broke the digest check on every PR for
+  one morning; pinning the runner kept the guard as it was. Moving to 26.04 is parked in
+  #484.
+
+**Green gate.** `bash scripts/verify.sh` has a ledger line before the merge of every
+maintainer PR except #540 (docs) and #546 (CI runner pin), which merged without a local
+run; external PRs ran only in CI. Ledger count: `verify` lines
+whose time is after the #512 merge (2026-10-26T08:02:02Z), excluding this write-up's own
+run: 20 lines, 15 green, 5 failed (exit 1: 3 on the default tier, 2 on `--full`).
+
+**One metric.** 29 PRs merged (14 loop-authored, 1 of them docs; 15 external), 0
+abandoned, 0 reverted. Token spend, from the ledger (subagents only, attributed by one PR
+number in the task prompt, API-list-price estimate, a lower bound): #544 $6.41, #531
+$3.75, #513 $3.37, #517 $3.07, #545 $2.80, #518 $2.15, #550 $2.01, #530 $1.13, #522
+$0.95, #541 $0.86, #523 $0.69, #533 $0.66, #515 $0.62, #538 $0.56, #532 $0.55, #537 $0.49,
+#526 $0.49, #535 $0.48, #547 $0.47, #519 $0.43, #520 $0.43, #534 $0.41, #536 $0.34, #548
+$0.33, #540 $0.27; seven subagents named two PRs ($8.82 together); eleven named no PR
+($34.49); #516, #543, #546 and #549 have no single-PR subagent line.
+
+**Lessons.** L53, graduated into `10-external-contributions.md` ("Verdict etiquette").
+
+**Media.** The live-session exercise strip changed (resting and progress markers, #544)
+and the profile gained the effort-scale setting (#550); neither is on a captured page
+(home, progress, generator, catalog), so no screenshot work. The recorded session clip
+predates free switching and RPE; re-record it within the next batches (staleness cap).
+
+## 2026-11-10 (second cycle) - RPE follow-ups, a free session, and a local-model provider; three first reviews, three real majors
+
+**Context.** Since the morning write-up (#551): **#552** (the RPE follow-ups: program,
+draft and coach editors on the user's effort scale, no rounding or clamping), **#553**
+(free session without a program, closes #388) and **#554** (`LLM_PROVIDER=openai-compatible`
+with a configurable base URL, closes #528). All three are loop-authored; no external PR
+arrived in this cycle.
+
+**This cycle's loop.** Ship first: #552 (the reviewers' minors from #550) merged at
+09:44Z. Triage and ideation were skipped again: actionable issues were open, so there
+was nothing to file. Implement: #388 and #528 were taken in parallel from the same base
+(84ed699), as #553 and #554. Each touches group A paths (#553 the Prisma schema, a
+migration, the backup route and the message catalogs; #554 `lib/llm/**`), so each had a
+security and threat-model record next to correctness and tests (plus translation quality
+for #553 and docs accuracy for #554). Merge through `merge.ts`: #553 at 13:23Z, #554 at
+13:31Z. Leftovers for all three are parked in two comments on #484.
+
+**The review gate caught a real major on every first round.** Each first correctness
+record was needs-changes with one major, and each was fixed and re-reviewed to ready
+before the merge:
+- **#552:** in the program generator an emptied field was patched to RIR 0, so the
+  effort input rewrote itself; on the RPE scale, clearing the field then typing 8
+  stored RPE 10 instead of RPE 8. Fixed by not patching on an empty value, with a
+  clear-then-type test.
+- **#553:** "Discard this empty session" was gated on the client's list of logged sets,
+  which is empty until it has loaded (and stays empty if IndexedDB fails). A session
+  that held sets could be discarded with no confirmation, and the delete cascades to
+  the sets. Fixed on both sides: the client waits for the load, checks the server's sets
+  too and asks for a confirmation, and a new `?discardEmpty=1` delete refuses a session
+  that holds a set (409). Recorded as L54.
+- **#554:** the self-hosting guide's Ollama example would likely run the coach on a cut prompt (reasoned, not tested),
+  because Ollama's default context can be a few thousand tokens and its OpenAI endpoint
+  does not take a per-request context size. Fixed in the docs (raise
+  `OLLAMA_CONTEXT_LENGTH` or a Modelfile `num_ctx`).
+
+**Not tested against a real server.** #554 is tested with `fetch` stubbed: no test or
+manual run has talked to a real Ollama, LM Studio or vLLM server. The Ollama context
+variable was confirmed only through search results. The README and the changelog say
+so, and a live check is in the #484 leftovers.
+
+**Green gate.** Ledger `verify` lines after the #551 merge (2026-11-10T09:33:38Z),
+excluding this write-up's own run: 7, all `--full`, 5 green and 2 failed (one at
+typecheck, one at E2E, both during the parallel #553/#554 work). All seven ran on a
+dirty tree, so the ledger cannot tie each line to one PR; each PR body reports a green
+`--full` on its final head.
+
+**One metric.** 3 PRs merged (all loop-authored), 0 abandoned, 0 reverted. Token spend
+is left out: the implementing subagents' ledger lines name no PR, so cost per PR cannot
+be attributed from the ledger for this cycle.
+
+**Lessons.** L54 (guard a delete of user data on the server), graduated into
+`CONTRIBUTING.md` ("Project conventions"); the matching `implement-issue` skill line is
+left to a maintainer (`.claude/**` is group B).
+
+**Media.** The start page gained the "Free session" card, which is not a captured page.
+The home page links to it only when there is no active program or the program is empty,
+and the demo data behind the screenshots has an active program, so the captured home is
+unchanged; no screenshot work. The recorded session clip still predates
+free switching, RPE and the free session; re-record it within the next batches
+(staleness cap).
+
+## 2026-11-16/17 - A self-migrating image, heart rate on sessions and in the coach, cardio targets and reordering in programs
+
+**Context.** Since the last write-up (#555): ten PRs merged on 2026-11-16 and the morning
+of 2026-11-17. Two external: **#556** (@Retsumdk, vetted: a reserved word reached by a dot,
+or `of` used as a name, still reads as a bracket receiver in the evals scanner) and
+**#559** (@f1dot4, unvetted: the Docker image runs `prisma migrate deploy` itself through an
+entrypoint script, `SKIP_DB_MIGRATE=true` turns it off). Eight loop-authored: **#560**
+(evals tests only), **#564** (follow-up to #559: own entrypoint name, CI smoke test on the
+image defaults, `SKIP_DB_MIGRATE` documented and passed through by both compose files),
+**#566** (attach a watch file to a session, closes #562), **#565** (move an exercise up or
+down in a workout, refs #557 by @mattordev; drag-and-drop stays open), **#563** (heart rate
+of cardio in the coach context, closes #561), **#567** (follow-ups to #563 and #566: the
+prompt names the conditioning heart rate with its section, FAQ "What does the AI provider
+receive?"), **#568** (cardio exercises prescribed by duration and distance, slice 1 of #558
+by @mattordev, plus a fix for the exercise dialog that silently refused to save when the
+autoregulation overrides were left on Auto) and **#569** (follow-ups to #565 and #568).
+
+**External PRs.** #556 had a first review in prose (the token in front of a word was read
+from the raw source, so a comment ending in a period read as a member dot); the contributor
+fixed it with mutation checks, and the delta review was ready. #559 touches group B paths
+(`Dockerfile`, both compose files, `scripts/`), which the policy keeps for a human merge.
+It was reviewed with four lenses (backdoor/egress, threat model, correctness, tests), two
+ready records, green CI on the reviewed SHA; the operator then authorized the merge in the
+session, and the loop merged it after pushing the rollback tag
+`autonomy-baseline-2026-11-16` (at 716f90c). The reviewers' notes went into maintainer
+follow-up #564 the same evening, as L51 asks.
+
+**#560: a hardening attempt stopped after two rounds.** The delta review of #556 listed two
+fail-closed over-reports. The follow-up tried to remove them; round 1 (two blocking) and
+round 2 (one blocking) each found valid code the attempt hid and `main` reports. The third
+head kept the rule exactly as on `main` and pinned both over-reports as deliberate tests,
+with twelve new positive cases; ready. Recorded as L56.
+
+**Merge order and one conflict.** #565, #566 and #563 were developed in parallel. #566 and
+#563 both inserted a paragraph at the same spot of the coach system prompt, so merging
+`main` into #563 after #566 needed a hand resolution; the resolved head got its own delta
+review (correctness and tests, ready, one minor about the bare `weekCurrent` names, taken
+in #567). That is the rule already in `ship-pr` step 4 (a conflict resolution is a fixup)
+and the same-file serialization of L7, so no new lesson.
+
+**The review gate caught a false privacy statement.** #567's first docs-accuracy record was
+needs-changes with a major: the new FAQ said each coach call sends the active gym's
+equipment, which only the MCP context tool does. Fixed before the merge. Recorded as L57.
+
+**Two process slips, both recovered before the merge.** The #568 implementer (a workflow
+agent) died when the session's login expired, after committing locally and before the
+push; the work was recovered from its worktree (L58). The #569 implementer chained
+`verify.sh | tail -1 && git push`, so the PR was opened on a red typecheck; two typing
+commits made it green four minutes later, before the review (L55).
+
+**Green gate.** Ledger `verify` lines after the #555 merge, excluding this write-up's own
+run: 18 (11 default, 7 `--full`), 14 green and 4 failed: one `--full` at E2E (18:43Z on
+11-16), one `--full` at unit (05:28Z on 11-17), and two default runs at typecheck (07:43Z and
+07:44Z, the #569 episode above). Each PR body reports a green gate on its final head.
+
+**One metric.** 10 PRs merged (2 external, 8 loop-authored), 0 abandoned, 0 reverted; the
+removal attempt inside #560 was abandoned, but the PR itself merged as tests. Token spend:
+the 18 Opus 5.5 agent lines in the ledger for this window (reviews and some workflow
+subagents) come to about $12.7 at API list prices; the two Fable 5.2 lines have no list
+price in `automation/usage/prices.ts`, and the orchestrating session is not counted, so
+cost per accepted change is not computed for this batch.
+
+**Lessons.** L55 (read the gate's exit code directly) -> `implement-issue` step 5; L56
+(removing a fail-closed over-report is a loosening) -> `ship-pr` step 4; L57 (a statement
+about what leaves the box is reviewed claim by claim) -> `ship-pr` step 4; L58 (commit early,
+check a dead agent's worktree) -> `06-orchestration.md`.
+
+**Media.** Two captured pages changed for users: the session detail page in History (the
+"Attach a watch file" action and the heart rate block) and the program editor (Move up /
+Move down, cardio rows that read "20 min · 5 km"). Their screenshots are owed in a later
+media pass; this write-up does not run the app. The recorded session clip still predates
+free switching, RPE and the free session (staleness cap).
+
+## 2026-11-17 - Two batch issues, eight parallel tracks: robustness fixes, heart rate per set, share as image, a health endpoint
+
+**Context.** Since the last write-up (#570): eight loop-authored PRs merged on 2026-11-17,
+from two batch issues. **#571** (robustness): **#572** (Strong import reads the `W`/`F`/`D`
+set markers, skips Rest Timer and Note rows), **#573** (a late Finish ends the session at
+its last set), **#574** (leading reasoning blocks stripped from model answers) and **#575**
+(AI provider failures classified, with a stable `code` and a translated next step).
+**#576** (features): **#577** (share a finished workout as an image), **#578** (cardio
+leftovers of #558: print sheet boxes, localized target text, one distance unit rule),
+**#579** (heart rate per set from an attached watch file, a migration with two `Set`
+columns, backup format 13) and **#580** (`GET /api/health` and a container healthcheck).
+No external PR in this batch.
+
+**Shape of the run.** Each batch issue was split by a workflow into four file-disjoint
+tracks, each implemented by its own agent in its own isolated worktree, stopping at the PR
+(L3). All eight PRs were ready at review round 1: no needs-changes round in the batch. The
+first workflow launch for #571 failed at once because the session's working directory was
+the scratchpad, not a git repository, so worktree isolation could not start; relaunched
+from the checkout, it ran (L59).
+
+**One conflict, resolved by the orchestrator.** #574 and #575 both changed
+`app/api/coach/chat/route.ts` (the reasoning-block hold-back and the classified error
+response). After #574 merged, the orchestrator resolved #575's conflict by hand, ran the
+full gate on the result and had the resolved head reviewed again by an independent delta
+review before the merge (`ship-pr` step 4: a conflict resolution is a fixup; same-file
+work, L7).
+
+**Re-posted review records after `update-branch`.** As siblings merged, the other PRs went
+stale on their base and were brought up to date with `update-branch`. The orchestrator
+re-posted a PR's review records for the new head only when `git patch-id --stable` of the
+PR's diff against `main` was identical to the patch-id of the reviewed diff, that is when
+the change itself was byte-for-byte the one the reviewers read; any other difference went
+back to review. This is the orchestrator's own check, not a rule of `ship-pr` or of the
+merge gate (which carries records over only for the pure base update it can prove, L39);
+it is listed in the review digest for the human to accept or reject.
+
+**Green gate.** Ledger `verify` lines after the #570 merge, excluding this write-up's own
+run: 14, all `--full`. 9 green, 4 failed (typecheck at 10:33Z and 16:22Z, integration at
+16:47Z, E2E at 16:52Z) and 1 interrupted at build (10:41Z, the second the agent that
+ran it ended). Each PR body reports a green gate on its final head.
+
+**One metric.** 8 PRs merged, 0 abandoned, 0 reverted; 8 of 8 ready at review round 1.
+Token spend: the ledger has 21 agent lines for this window, 8 Fable 5.2 (the implementers,
+no list price in `automation/usage/prices.ts`) and 13 Opus 5.5 (reviews) at about $7.5 at
+API list prices; the orchestrating session is not counted, so cost per accepted change is
+not computed for this batch.
+
+**Lessons.** L59 (launch a workflow from a git checkout, not from the scratchpad) ->
+`06-orchestration.md`. The #574/#575 conflict is covered by L7 and `ship-pr` step 4, as
+in the previous batch, so no new lesson.
+
+**Media.** Captured pages that changed for users: the session page in History (a "Share
+as image" button, "HR avg/peak" per set when a watch file is attached) and the print
+sheet (duration and distance boxes for a cardio exercise; the captured example has no
+cardio row). Not re-shot here; this write-up does not run the app. The two screenshots
+owed from the previous batch are still owed, and the recorded session clip still predates
+free switching, RPE and the free session (staleness cap).
+
+## 2026-11-18 - One batch issue, four tracks and a hardening PR: Apple Health and Strava imports, km or mi, the gate carries records itself
+
+**Context.** Since the last write-up (#581): five loop-authored PRs merged on 2026-11-18,
+all from batch issue **#582**. **#584** (part 4: the merge gate carries a review record over
+merges of `main` when the PR's diff is identical, `record.ts --head-moved`; group B paths),
+**#585** (part 3: a "Distance unit" profile setting, Automatic, Kilometers or Miles; a
+nullable `User.distanceUnit` column, backup format 14), **#583** (part 1: Apple Health
+`export.zip` import, streamed in the browser, with the `fflate` 0.8.2 dependency), **#586**
+(part 2: Strava "Download your data" archive import through the existing FIT, GPX and TCX
+routes) and **#587** (closes #582: hardening of the Apple Health import from its review:
+unread zip entries dropped as they arrive, one export entry, a 2 GB inflate cap, a linear
+tag scan and attribute parser, in-file duplicates removed before batching, body mass by
+local day, a 50 000 entry cap for both archive readers). No external PR in this batch.
+
+**Shape of the run.** The batch issue was split into four tracks, each implemented in its
+own isolated worktree and stopping at the PR (L3). #586 was stacked on the Apple Health
+branch because it reuses `fflate`, and said so in its body. The gate change merged first.
+
+**Records posted once, before `update-branch` (L60).** #584's body traced the hand
+re-posting of the 2026-11-17 wave to ordering: records were posted after the
+`update-branch`, and `record.ts` refuses a record whose head is no longer live. This time the
+records of #585 and #583 were posted once, before their branches were updated from `main`,
+and the gate carried them with the pure base update proof that existed before #584
+(`carriedBy: pure-base-update`); nothing was re-pinned by hand. The identical-diff rule
+#584 added was not exercised. #586 was the case the gate must refuse: after #583 was
+squashed, its merge of `main` conflicted in 14 files and was resolved by hand, keeping the
+superset side; that needed a delta review, as the rule says.
+
+**Review caught two quadratic paths (L62).** The security lens on #587 found that the
+attribute regex of the Apple Health scanner backtracked on a long name run without `=`
+(60 000 characters, 17 s) and that fflate's `Unzip` shifts every entry slot on each new
+entry, so a zip with many entries costs quadratic time. The fix replaced the regex with a
+one-pass parser and capped archives at 50 000 entries, and did not take the suggested regex
+lookbehind, a syntax error on Safari before 16.4.
+
+**A red local gate under load (L61).** On #587's fix round (head `788d8be`), six local
+`verify.sh --full` runs all failed while an unrelated CPU job held the machine at load 15 to
+18 on 12 cores: E2E on 5 s timeouts in a different set of specs each run (five runs), and
+the unit tier on timeouts once; unit and integration were green in the five runs that
+reached E2E. The implementer refused to push and handed the decision back, as it should.
+The orchestrator then pushed the fix commit to the open PR on that red local gate, with the
+red runs stated in the PR body, and merged on green CI (all five checks) and two clean
+reviews, without a green local run on `788d8be` and without looking into the unit-tier
+timeout (L42). That was a deviation from the green-gate rule; L61 records the rule that
+should have applied (re-run `verify.sh --full` on an idle machine before pushing, or draft
+the PR until a green local run; the container scripts cover the default and integration
+tiers only, not E2E).
+
+**Green gate.** Ledger `verify` lines after the #581 merge, excluding this write-up's own
+run: 24, all `--full`. 7 green, 17 failed (6 at the unit tier, 11 at E2E); 9 of the failures
+came before 13:00 UTC and 8 after. #583, #584, #585 and #586 report a green local `--full` run
+in their bodies; #587's fix round has none (see above). CI was green on every merged head.
+
+**One metric.** 5 PRs merged, 0 abandoned, 0 reverted. Token spend: the ledger has 28 agent
+lines for this window, 16 Fable 5.2 (implementers, no list price in
+`automation/usage/prices.ts`) and 12 Opus 5.5 (reviews) at about $11 at API list prices; the
+orchestrating session is not counted, so cost per accepted change is not computed for this
+batch.
+
+**Lessons.** L60 (the gate's carry-over in use; a hand-resolved conflict still needs a delta
+review) -> `04-ship-loop.md`. L61 (a red local gate under load is red: hand back, re-run
+`verify.sh --full` on an idle machine, draft the PR meanwhile; #587 deviated) ->
+`implement-issue` step 5. L62 (worst-case cost of a user-picked file parser, and
+the browser syntax of the fix) -> `ship-pr` review questions.
+
+**Media.** Captured pages that changed for users: the settings page (a "Distance unit"
+choice, Apple Health and Strava sources in Import training history) and, for accounts on
+pounds, cardio distances in the session and history pages. Not re-shot here; this
+write-up does not run the app. The screenshots owed from the two previous batches are still
+owed, and the recorded session clip still predates free switching, RPE and the free session
+(staleness cap).
+
+## 2026-11-24/25 - Edit and backfill history, catalog filters, drag-and-drop: three parallel tracks, no push on a red gate, one operator decision
+
+**Context.** Since the last write-up (#588, merged 2026-11-18): three loop-authored PRs.
+**#589** (2026-11-24, closes #389: edit a finished session, log a past workout; `POST
+/api/sessions/past`, `PATCH /api/sessions/[id]`, an `amend: true` flag on the set routes),
+**#590** (2026-11-24, closes #402: filter the exercise catalog by muscle and by the gym's
+equipment) and **#591** (2026-11-25, closes #557: drag-and-drop reordering, requested by
+@mattordev). No migration, no new dependency, no external PR.
+
+**Shape of the run.** Three implementers in isolated worktrees (L3), one independent review
+thread per track plus a security one for #589 and #591, every merge through the gate. #590
+and #591 were brought up to date with `main` after the review; the gate carried their records
+(`carriedBy: pure-base-update`), and CI was green (five checks) on each merged head.
+
+**No push on a red gate (L61, L63).** The implementers' gates ran in parallel next to
+unrelated Python jobs, at load up to 33 on 12 cores, and all were red at the unit tier,
+almost all on timeouts. They stopped and handed back. Queued and pinned to 8 cores, the unit
+and integration tiers went green; E2E passed only in the runs that ended at load 3.5 to 5.
+Each PR was pushed on a green `--full` of its exact head: #589 `72a319d` (its last commit was
+re-reviewed while CI ran, before the merge), #590 `093f36d` and #591 `f0eb990` (both already
+reviewed). The #587 deviation was not repeated.
+
+**Review caught what the tests could not (L64).** The gym filter of #402 would have hidden
+almost every machine and cable exercise for a gym made in the settings screen; the tests
+used gyms with equipment items, which that screen cannot create. #389's first version moved a
+start time on an untouched save and could date an added set outside its session. One E2E
+failure of #591 was a real one in its own spec: the touch test asserted "no scroll" in a
+layout where the app autoscrolls by design (20 px, measured step by step); the scenario was
+changed, the exact assertion kept, and the reviewer checked that change.
+
+**A trust-policy question (L66).** #557 is an adopted external issue (label `adopted`, worked
+from the issue itself, not from a separate loop-authored one as `implement-issue` says) and
+step 2 touched `messages/**`, which rule 2 of "External issues" made human-only. The loop
+started it before checking. #591 was held, with clean reviews (egress/backdoor and threat-model included) and
+green CI, until the operator answered "oui messages" on 2026-11-25; the tag
+`autonomy-baseline-2026-11-25` was pushed at `4e061fb` first. The exception is codified in
+this PR, for `messages/**` alone.
+
+**Earlier merges against that rule.** A read-only search on 2026-11-25 (it may not be
+exhaustive; table and evidence in `10-external-contributions.md`) found: misses **#346**
+(#333, `messages/**`), **#565** (#557 step 1, `messages/**`) and **#568** (#558 slice 1,
+`messages/**`, `prisma/schema.prisma`, a migration, `lib/prompts/coach-system-prompt.ts`,
+`app/api/backup/route.ts`); unclear **#534**, **#536**, **#538**, **#548**, **#578**,
+**#585**; authorized **#321** and **#591**. #568 was the most serious: it would still be
+human-only under the `messages/**` exception, it had no egress/backdoor lens and no rollback
+tag of its own, and #558 was never labelled `adopted`.
+
+**The operator's answer (2026-11-26).** The list above, with #346 and #568 and their paths,
+was put to him on 2026-11-25. His reply followed a shorter question list on 2026-11-26: does
+"oui messages" hold, did his "full autonomie" of 2026-11-16 cover #565 and #568, may #558 slice
+2 start with its migration, may the loop add a rule against disguising a command. He answered
+(excerpt) "1 oui oui 2. oui 3. oui" ("1 yes yes 2. yes 3. yes"; full reply and questions in
+`10-external-contributions.md`). So "oui messages" is confirmed; #565 and #568 are authorized
+after the fact (those two only; not checked at merge time, which stays recorded); #558 slice 2
+is authorized in advance, migration included. Its conditions (every pass, both security lenses
+on the diff, a rollback tag before the merge) are the loop's own commitment, not his words.
+#346 stays a miss and the six unclear merges stay unclear. Item 3 is lesson L67.
+
+**Not in this write-up: #594 and #595** (merged 2026-11-25, #593 parts 1 and 2) go to the next
+one.
+
+**Green gate.** Ledger `verify` lines from the #588 merge to the #591 merge: 14 (13 `--full`,
+1 default). 3 green, one per PR. 11 red: 9 at the unit tier, 2 at E2E.
+
+**Still open, causes not established.**
+- Signups stuck past 5 s in E2E under load: `bodyweight.spec.ts` and `goals.spec.ts` here, and
+  signup timeouts already on 2026-11-18. One `ECONNRESET` on a register call in the #591 spec.
+- The same unit tests near their time limit under load: `apple-health`, `strava-archive`,
+  `zip-stream`, `base-update`, `editable-sets-table`, `runner`, `canary-live`.
+- `live-equipment-weight-editor.test.tsx`: a timed-out test keeps typing into the next one,
+  which then fails (two runs).
+- The `dispatch-limit` hook test exited 0 instead of 2 once under load. Hypothesis, not
+  reproduced: the hook's lock-wait deadline fails open.
+- The git guard let a review subagent remove its own temporary worktree and refused a similar
+  command later; which form it misses is not known.
+
+**One metric.** 3 PRs merged, 0 abandoned, 0 reverted. Token spend: the ledger has 8 agents
+for this batch (20 lines, cumulative per agent): 3 Fable 5.2 (implementers, no list price in
+`automation/usage/prices.ts`) and 5 Opus 5.5 (reviews) at about $16 at API list prices. The
+orchestrating session is not counted, so cost per accepted change is not computed.
+
+**Lessons.** L63 (queue and pin gates) -> `implement-issue` step 5, `06-orchestration.md`. L64
+(which writer produces the test data) -> `ship-pr` step 4. L65 (scratch file prefix) ->
+`06-orchestration.md`. L66 (blast radius before assigning) -> `10-external-contributions.md`
+and the skills.
+
+**Media.** Re-shot with `scripts/screenshots.mjs` on the demo seed: `history.png` ("Log a past
+workout") and `catalog.png` (the "Muscles" filter; the demo seed has no gym, so the gym switch
+is not in the frame). The script has no shot for the rest, so still owed: the history session
+page (Edit, "Attach a watch file", heart rate, "Share as image"), the program editor (grips,
+Move up / Move down, cardio rows), the print sheet with a cardio row, and the settings page
+with the distance unit and the import sources. The recorded session clip still predates free
+switching, RPE and the free session (past its staleness cap).
+
+## 2026-11-25 to 2026-12-04 - Reliability under load, two merge-gate checks, mattordev's requests: ten PRs, rules turned into code
+
+**Context.** Since the last write-up (#592, merged 2026-11-26, which covered up to #591):
+ten loop-authored PRs, all merged by the maintainer account. **#594** and **#595**
+(2026-11-25, #593 parts 1 and 2: tests red under load, signup in one write, credentials in
+auth form URLs, the local guards), **#597** (2026-11-27, #558 slice 2: RPE and heart rate
+targets for cardio, migration `20261126090000_add_program_exercise_cardio_intensity`),
+**#599** (2026-11-27, #593 part 3: cost bounds instead of wall-clock bounds in tests),
+**#598** (2026-12-03, #596 part A: the merge gate requires a green local run), **#603**
+(2026-12-03, closes #602: MCP `reorder_workout_exercises`), **#604** and **#605**
+(2026-12-03, #601 parts 1 and 2: provider compatibility, timeouts, errors, repair of a
+generated program), **#606** (2026-12-03: exercise images cached when shown, not at
+install) and **#607** (2026-12-04, #596 part B: the external-request check). #597, #602 and
+#601 come from @mattordev. One external PR was declined: #600 (LLMTR as a named provider,
+closed on 2026-12-03 with the generic `openai-compatible` settings that already cover it).
+No revert.
+
+**Rules that became code.** Two rules that lived only in prose were each broken in November,
+and are now checks of `automation/publish/merge.ts`. #598: a maintainer PR needs a green
+`verify.sh` line in the local run ledger on the content of the reviewed head (`--full`, or
+the default tier for a docs-only diff), matched by tree, and a later red run on the same
+content refuses again (L61; #587 had six red runs and no green one). #607: a PR of ours
+that implements an external author's request (`Closes`, `Fixes`, `Resolves`, `Refs`,
+`Adopted from #n`) and touches a hard-block path needs the operator's authorization
+recorded on the PR with `automation/review/authorize.ts` (L66). Both PRs say what they do not
+prove: the ledger and the authorization comment are written by the loop's own account, so
+they prevent slips, not forgery. #607's replay refuses #568, #597, #603 and #604 for lack
+of a recorded authorization; its body and `04-ship-loop.md` say the OKs for #597, #603 and
+#604 were given in conversation. Only #597's is on record in the repository (the 2026-11-26
+answer quoted in `10-external-contributions.md`); for #603 and #604 (whose group B paths,
+`docker-compose*.yml` and `.env.example`, its body says were held for an explicit OK) this
+write-up could not verify the OK. Whether #598 and #607 were themselves merged through
+the checks they add is not established. A first real `authorize.ts` run is still to come
+(#607 review nit: does GitHub return the comment byte for byte).
+
+**Trust policy at merge.** Rollback tags at the pre-merge `main`, checked on the remote:
+`autonomy-baseline-2026-11-27` (`0db48e6`, before #597), `-2026-12-03` (`0a04f51`, before
+#603), `-2026-12-03-604` (`4371134`), `-2026-12-03-605` (`8824fe1`) and `-2026-12-03-606`
+(`d8a488b`). #597, #603, #604, #605 and #606 each have a security and threat-model record
+with no finding next to their correctness and tests record. #598 and #599 have one
+correctness and tests record each.
+
+**Reliability under load (#593, still open).** #594 found why signup stalled in E2E: the
+starter catalog was written as about 50 transactions on one busy Node thread; it is now one
+write. Under 24 busy loops signup specs still failed in 3 runs of 4. The same PR found two
+product defects while reproducing it: a login or signup form submitted before hydration
+sent the password in the URL (CHANGELOG, Security; operator steps in `docs/faq.md`), and
+early typing was erased. #595 did not reproduce the dispatch-limit exit 0 (360 replays) but
+closed three paths that lifted the limit without a word, and made the git guard refuse a
+subagent every `git worktree remove|move|prune`. #599 replaced wall-clock bounds with growth,
+count or reference-cost bounds and capped local E2E at 3 workers. Its review asked for the
+CI headroom of those bounds; the issue records the first CI figures (split 259 of 900 units,
+guard 5.7 of 24, zip 438 of 1400, dispatch-limit 0.2 of 10).
+
+**Green gate.** Ledger `verify` lines from the #591 merge (2026-11-25 07:40 UTC) to the #607
+merge: 36. Six are the #592 write-up's own default-tier runs (4 green, 2 red at the unit
+tier), not counted in its entry. The other 30 are `--full`: 16 green, 14 red. Of the red: 5
+at E2E, 2 at the unit tier, and 7 with no exit code (interrupted: one at the slot wait on
+2026-11-26, six on 2026-12-03 at the unit or build step, each on a head that a later commit
+of its PR replaced; why they stopped is not recorded). Every merged PR has a green `--full`
+line on the tree of its reviewed head: #594 `a44d5a1`, #595 `f22296d`, #597 `623fbf8`, #598
+`ed12ee0`, #599 `a1b6ea8`, #603 `3de0e12`, #604 `c3211f9`, #605 `25bde95`, #606 `23b06c0`,
+#607 `ed4de07`. On 2026-11-26 the same trees were red, #597's at the unit tier and at E2E,
+#598's at E2E, and green the next morning; under #598's rule the later green decides. #598 and #604 were merged on a
+head that adds only a merge of `main` (`0791687`, `b235b9d`); CI was green (five checks) on
+every merged head. The PR bodies say each gate ran pinned (`GYMCOACH_HEAVY_SLOTS=1 taskset -c
+4-11`); the ledger does not record the pinning.
+
+**Still open, causes not established.**
+- Signup specs under very heavy load; `editable-sets-table`, the evals `runner` and
+  `canary-live` timings (#593).
+- The possible 502 behind a proxy that pools upstream connections, from Node's 6 s idle close
+  (#594, untested). No issue was found for it.
+- The original dispatch-limit exit 0 (#595: not reproduced).
+- The seven interrupted gate runs above.
+- #607 follow-ups: a quadratic regex on a body of tens of thousands of spaces (only our own
+  bodies are parsed); #598 nit: one recorder test try may stop testing the race when a
+  second boundary falls inside it under load.
+
+**One metric.** 10 PRs merged, 0 abandoned, 0 reverted (one external PR declined). Token
+spend: the ledger has 24 agents in the window. Two of them name #588 and #592 (the previous
+write-up and its review, about $33 at API list prices) and are left out. The other 22: 5
+Fable 5.2 (implementers; no list price in `automation/usage/prices.ts`) and 17 Opus 5.5
+(reviews, review rounds) at about $57 at API list prices. Agents are assigned to this batch
+by time window, not by PR (19 of the 22 have empty `prRefs`; corrected 2026-12-08 after
+#608's review: this entry first said all were empty, while three carry one, the two #594
+reviewers and one #595 reviewer). The orchestrating session's ledger
+lines are cumulative from 2026-11-16 and span this batch and the last one, so its share is
+not computed, and neither is cost per accepted change.
+
+**Lessons.** L61 and L66 are now enforced by the merge gate (#598, #607; statuses updated).
+L68 (new): from #597 on, all 14 review records carry a round-hour `createdAt` 21 minutes to
+4 h 48 min after their comment was posted; the gate orders records by comment id, so no
+merge changed, but the field was false. -> `ship-pr` step 4.
+
+**Media.** No captured page changed visibly at rest: the generator's new adjustments notice
+appears only after a generation that needed a repair, and the catalog's offline notice only
+offline. No re-shoot. Owed, as before plus this batch: the program editor (grips, cardio rows
+with RPE and heart rate), `print-sheet.png` (a cardio row now reads "20 min · RPE 6 · 140-150
+bpm"; the script has no shot for it), the history session page, the settings page (distance
+unit, import sources). The recorded session clip still predates free switching, RPE and the
+free session (past its staleness cap).
+
+## 2026-12-07 to 2026-12-08 - Plan today, cardio machine settings, offline residuals, the sets table under load: four PRs
+
+**Context.** Since the last write-up (#608, merged 2026-12-07 15:55 UTC): four loop-authored
+PRs, all merged by the maintainer account. **#609** (2026-12-07, items 1, 2 and 5 of #496:
+a set stuck in `syncing` is taken over after 15 minutes, a legacy set refused three times
+for an account is parked behind a Keep / Discard warning), **#610** (2026-12-07, closes
+#539: "Plan today for me", a session built from a per-muscle recovery score and the
+selected gym), **#613** (2026-12-08, #593 part 4: the sets table renders once on mount,
+the CPU cost test does a fifth of the work, conclusions for `canary-live`, the evals runner
+and `distance-unit.spec.ts`) and **#612** (2026-12-08, #558 slice 3: speed, incline and
+resistance level on a cardio exercise, prescribed and logged; migration
+`20261208090000_add_cardio_machine_settings`, backup format 16). #612 implements
+@mattordev's request. No revert, no external PR in the window.
+
+**Operator authorizations on #612.** #612 is the first PR whose hard-block paths were
+cleared by authorizations posted with `automation/review/authorize.ts` (#607). Two
+comments, both from 2026-12-08, quoted here verbatim as recorded:
+
+- 10:32:06 UTC, paths `messages/**`, `prisma/migrations/**`, `prisma/schema.prisma`: "Ok
+  continue , et biensur on essaye de répondre ua vrais user en premier, si ça ne casse pas
+  tout le modèle, on adapte." (French: OK, go on; of course we try to answer a real user
+  first, and if it does not break the whole model, we adapt.)
+- 10:32:10 UTC, path `app/api/backup/**`: "O aussi pour 612" (also for 612). This second
+  one exists because the first did not cover the backup route: the security and
+  threat-model record on head `3c61028` reported, as a minor finding, that
+  `app/api/backup/route.ts` (a group A bulk-data path) was outside the authorization and
+  had to be added before the merge gate would record it.
+
+The PR body says the first authorization was given before the PR was opened (09:26 UTC);
+both comments were posted 45 s and 49 s before the merge (10:32:55 UTC). The parser of
+the merge gate (`parseAuthorizationComments`), run by this write-up on the live comments,
+accepts both and rejects none: GitHub returned the bodies, accented French included, in
+the exact form `authorize.ts` checks, which answers the open question of #607's review for
+these two. The two cover all 47 hard-block paths of #612's diff (44 message catalogs, the
+schema, the migration, the backup route). #610 also touched group A (`lib/prompts/**`,
+`lib/llm/**`, `messages/**`), but implements a maintainer issue, so no authorization was
+needed. Whether each merge went through `automation/publish/merge.ts` is not recorded in
+anything this write-up can read; the timing is consistent with it.
+
+**Trust policy at merge.** Rollback tags at the pre-merge `main`, checked on the remote:
+`autonomy-baseline-2026-12-07-610` (`1022aba`, before #610) and
+`autonomy-baseline-2026-12-08-612` (`075127f`, before #612). Review records, 12 in all:
+#609 two (security; correctness and works) on `df28e4f`; #610 three on `c2a9c14`
+(correctness and works; security and threat-model; translation quality) and a delta record
+on `c0207ea`; #612 three on `3c61028`, one of them `needs-changes` (translation quality, a
+major: the German speed and pace columns both read "Tempo"; now "Geschw."), and two on
+`c70acae`, both ready; #613 one (correctness and tests). The #610 fixup answered its
+reviews with a repair step for out-of-range values, a cap of 20 generations a day next to
+the 10 a minute, and three translation fixes. Every record's `createdAt` is 33 s to 2 min
+44 s before its comment: L68's rule held. #609 and #612 were merged on a head that adds only
+a merge of `main` (`bfdc7a8`, `2f229fd`); CI was green (five checks) on every merged head.
+
+**Green gate.** Ledger `verify` lines from the #607 merge to the #612 merge: 9. One is
+#608's own default-tier run (green), not counted here. The other 8 are `--full`: 6 green, 2
+red, none interrupted. Every merged PR has a green `--full` line on the tree of its
+reviewed head: #609 `df28e4f`, #610 `c2a9c14` and `c0207ea`, #612 `3c61028` and `c70acae`,
+#613 `b11a857`. The two red runs are both #612's fixup head `c70acae`, at the unit tier
+(09:41 to 09:49 and 09:51 to 09:55 UTC), then green on the same tree (09:56 to 10:11);
+under #598's rule the later green decides. They coincide with the #613 tick's load
+reproduction (lesson L69 below). The PR bodies say each gate ran pinned
+(`GYMCOACH_HEAVY_SLOTS=1 taskset -c 4-11`); the ledger does not record the pinning.
+
+**Still open.**
+- #496: the five follow-ups its comment lists (no idempotency key on a taken-over send,
+  `claimedAt` not cleared, refusals never reset by Keep, an account switch counted against
+  the owner, translations not checked by native speakers); items 3 and 4 as before.
+- #611: the Plan today follow-ups from the reviews of #610 (gym availability for gyms
+  without items, a preview before start, the "Generated sessions" program found by its
+  English name, near-duplicate exercises, demo routing by a prompt sentence, the
+  `adjustments` the card does not show).
+- #558: slices 1 to 3 shipped; slice 4 (the coach and the program generator writing cardio
+  prescriptions) touches `lib/prompts/**` and `lib/llm/**` and needs a new operator OK
+  (orchestrator's note).
+- #593: open. #613 left `editable-sets-table` reduced (9 to 14% less time) but still red in
+  3 of 6 runs at load 25 to 29, and the `canary-live` reordering, which would give each test
+  its own 300 s, as a maintainer call. #613's findings are in its PR body; #593 has no
+  comment about them.
+
+**One metric.** 4 PRs merged, 0 abandoned, 0 reverted. Token spend: the ledger has 18
+agents in the window. Two are #608's write-up and its review (about $5.93 at API list
+prices) and are left out. The other 16: 4 Fable 5.2 implementers (389 responses, 424,187
+output tokens; no list price in `automation/usage/prices.ts`) and 12 Opus 5.5 reviewers
+at about $8.54 at API list prices. All 12 reviewers carry the PR in `prRefs`; the four
+implementers do not, and are matched to #609, #610, #612 and #613 by their times only. The
+orchestrating session (a new one, from 2026-12-07) has no session line yet, so its share is
+not computed, and neither is cost per accepted change.
+
+**Correction to the previous entry.** It said the counted agents' `prRefs` were empty;
+three of the 22 carry one (two #594 reviewers, one #595 reviewer). Corrected in place.
+
+**Lessons.** L69 (new): a tick that generates load never runs beside a tick that gates.
+The #613 tick ran 16 busy loops for about 25 minutes (the duration is the orchestrator's
+observation; the busy loops and load 24 to 30 are in #613's body) while #612's fixup gate
+ran; that gate went red twice at the unit tier and passed on the same tree once the load
+was gone. The orchestrator names the failing tests as `cpu-cost`, `workout-card`,
+`static-ui-localization` and `canary-live`; the ledger records only the tier, and
+`static-ui-localization.test.tsx` is in #612's diff (three `null` fixture fields), so
+"outside its diff" holds for three of the four. -> `06-orchestration.md` and
+`implement-issue` step 5. L70 (new): reviewer prompts asked for a `not-ready` verdict and
+line `0`, and one reviewer wrote `title` and `detail`; the schema accepts `needs-changes`,
+`null` and `claim`, and the orchestrator mapped them before posting. -> `ship-pr` step 4.
+
+**Media.** No captured page changed visibly at rest: the Plan today card is on
+`/session/new`, which no screenshot or clip captures; the Keep / Discard warning appears
+only with parked legacy sets; the "Machine" column is on the history session page, not on
+the calendar that `history.png` shows. No re-shoot. Owed, as before plus this batch: the
+program editor (cardio rows with intensity and machine settings), `print-sheet.png` (a
+cardio row now reads "20 min · 5 km/h · 2% incline · RPE 5"; the script has no shot for
+it), the history session page, the settings page, and the session start page with Plan
+today. The recorded session clip still predates free switching, RPE and the free session
+(past its staleness cap).
+
+## 2026-12-08 to 2026-12-09 - The MCP plan of #331 steps 2 to 5, #558 closed, Plan today preview, offline set dedupe: nine PRs
+
+**Context.** Since the last write-up (#614, merged 2026-12-08 10:57 UTC): nine
+loop-authored PRs, all merged by the maintainer account, from #615 (14:34 UTC on
+2026-12-08) to #627 (15:41 UTC on 2026-12-09). **#615** closes #558 (slice 4: the program
+generator, Plan today and the coach write cardio in cardio terms; @mattordev's request is
+done after four slices). **#618** (step 2 of the #331 plan: `list_sessions` and
+`get_session`; also closes #616, `add_program_exercise` dropping cardio targets), **#619**
+(step 3: per-domain write scopes, migration `20261208120000_add_mcp_token_scopes`),
+**#621** (step 4: the MCP write audit log) and **#626** (step 5: `dryRun` and a preview
+token on ten write tools) implement the plan agreed on #331 with @SHAREN on 2026-12-08;
+step 6 (session and set writes behind `sessions:write`) is in progress. **#620** closes
+#617 (cardio plausibility for Plan today, catalog matching). **#622** fixes the CPU cost
+ratio flake #619's runs had met (#593). **#625** is the next slice of #496 (an idempotency
+key on offline set sends). **#627** is a slice of #611 (Plan today shows its draft before
+Start). No revert, no external PR in the window.
+
+**Operator authorizations.** Five PRs carry one, posted with `automation/review/authorize.ts`.
+#615 (#558, mattordev), paths `lib/prompts/**` and `lib/llm/**`: "ok pour 558 tranche 4."
+(OK for #558 slice 4). #618, #619, #621 and #626 (#331, SHAREN), paths `lib/mcp/**`,
+`prisma/schema.prisma`, `prisma/migrations/**`, `app/api/mcp-tokens/**` and `messages/**`,
+the same words on all four: "tu peux conrriger ce que t'as vu | scope chosen: Whole #331
+plan + #616 | Ok pour ta proposiiton" (you can fix what you saw; the option they picked from
+the loop's question; OK for your proposal), dated 2026-12-08 (lesson L75). #620, #625 and
+#627 implement maintainer issues and need none.
+
+**Trust policy at merge.** Rollback tags at the pre-merge `main`, checked on the remote:
+`autonomy-baseline-2026-12-08-615` (`82a094b`), `-2026-12-08-618` (`02fa350`),
+`-2026-12-08-619` (`01bc01e`), `-2026-12-09-621` (`91eb153`), `-2026-12-09-625`
+(`5960390`), `-2026-12-09-626` (`1e53614`) and `-2026-12-09-627` (`b55c6c1`); none for #620
+and #622. Review records: 35, 8 of them `needs-changes`, every one followed by ready
+records on the fixed head. #615: 6 (two stops on `661e494`: one bad cardio value in the
+coach's adjustments dropped them all, and the model's label rather than the catalog decided
+what is cardio). #618: 3, all ready. #619: 4 (one stop on `2e6317e`: `sessions:write` was
+grantable before any tool used it, so tokens would have gained session writes silently).
+#620: 2 (one stop on `1c32cd1`: cardio minutes were counted once per exercise, not per
+set). #621: 4 (two stops on `4ed0ede`, both lenses: missing-scope refusals were audited
+with no throttle and pruned only after a successful write). #622: 2. #625: 4. #626: 6 (one
+stop on `725f29b`: a dry run of an equipment relink misreported the links it changes).
+#627: 4 (one stop on `806f9fb`, two majors: a conflict with #620, and Start would have
+skipped #620's cardio plausibility rule).
+
+**Green gate.** Ledger `verify` lines from the #614 merge to the #627 merge: 30. One is a
+default-tier run on an unpushed write-up head (`73aac44`, red at the unit tier). The other
+29 are `--full`: 20 green, 6 red, 3 interrupted (no exit code). Every merged PR has a green
+`--full` line on the tree of its reviewed head: #615 `0c00c4a`, #618 `dffae11`, #619
+`30e2a8f`, #620 `4d049d3`, #621 `3f45b12`, #622 `8169031`, #625 `ae5bb32`, #626 `64005b9`,
+#627 `30d4025`. The red runs: #621 five (`5fbf2b7` twice, `4ed0ede` three times, then green
+on `4ed0ede`), #627 one (`20e01f5`, integration, then green on the fixup `30d4025`). The
+interrupted runs: #620 `9386bfc` and `4d049d3` (lesson L77) and #622 `748f95e`. #620, #621,
+#625 and #627 merged at a head that adds only merges of `main` after the gated one (lesson
+L76).
+
+**Still open.**
+- #331: step 6, session and set writes behind `sessions:write`, in progress.
+- #496: open after #625; #628 holds the follow-ups of #625's reviews.
+- #611: open after #627 (preview, marked program, demo marker shipped).
+- Follow-ups filed in the window: #623 (MCP write audit, from #621), #624 (the Plan today
+  prompt still states wider cardio ranges than the code caps of #620, a `lib/prompts`
+  change left out of #620), #628 (offline set idempotency, from #625) and #629 (MCP
+  dry-run preview, from #626). #616 and #617 were filed and closed in the window.
+- #593: #622 fixed one of its flakes; the issue stays open.
+
+**One metric.** 9 PRs merged, 0 abandoned, 0 reverted. Token spend: the ledger has 57
+agent lines for 52 agents in the window: 3 Fable 5.2 agents (472 responses, 652,293 output
+tokens; no list price in `automation/usage/prices.ts`) and 49 Opus 5.5 agents at about
+$117.43 at API list prices. 32 lines carry a PR in `prRefs` (#615 6, #618 3, #619 4, #620
+1, #625 5, #626 8, #627 5) and 25 carry none, so the split per PR is partial. The orchestrating session has no session line in the
+window, so its share and cost per accepted change are not computed.
+
+**Lessons.** L71 to L77 (new): a scratch directory per agent and verdicts read from the
+ledger by head SHA; reset the shared test DB after editing an unmerged migration (#619);
+claims capped at 450 characters; at most three gating tracks, and a timeout-only red in
+untouched tests treated as load until an idle run says otherwise; an operator answer scoped
+to a plan recorded verbatim on each of its PRs; a wave merged one PR at a time with an
+`update-branch` between; a track agent returns only after its gate exits. -> `06-orchestration.md`,
+`implement-issue` step 5, `ship-pr` steps 4 and 5.
+
+**Media.** No re-shoot in this PR. The Plan today preview is on `/session/new` and the MCP
+scopes and "Recent calls" are on the settings page; no screenshot or clip captures either.
+Owed, as before plus this batch: the settings page (MCP scopes and recent calls), the session start page
+with the Plan today preview, the program editor with cardio rows, `print-sheet.png`, and the
+recorded session clip (past its staleness cap).
+
+## 2026-12-10 - The #331 plan finished, Plan today and offline sets closed out, backup v18, MCP write follow-ups: six PRs
+
+**Context.** Since the last write-up (#630, merged 10:18 UTC): six loop-authored PRs, all
+merged by the maintainer account between 10:40 and 13:19 UTC. **#631** is step 6 of the
+#331 plan agreed with @SHAREN: `log_session` writes one past session with its sets behind
+the new `sessions:write` scope (append-only, idempotent on an `importKey` with a unique
+`(userId, importKey)` index from the additive migration
+`20261210120000_add_session_import_key`, previewable, audited), and closes #331. **#633**
+closes #624 and continues #611 (gym availability in the Plan today context,
+near-duplicate exercise names reused in Plan today and the program generator, adoption of
+a legacy "Generated sessions" program, 20 Starts a day). **#634** closes #628 (offline set
+replays judged on the stored set, a 409 then "session finished" settled as synced).
+**#635** closes #632, the follow-ups of #631's reviews (a `log_session` budget of 10 a
+minute and 50 a day per connection, session and set notes read as data by the coach and
+chat prompts, the scope label and a "Logged by an AI agent" badge in History, `importKey`
+in backups as format 17, a wider preview snapshot) and repairs a regression #633 brought
+into `log_session` (lesson L79). **#638** closes #611 (backup format 18 carries
+`Program.kind` and `Workout.draftId`). **#637** closes #623 and #636, the follow-ups of
+#621's and #635's reviews (longer transaction limits for the image upload and
+`log_session` only, a 1,000-row cap on refused and failed audit rows that spares each
+connection's newest, a refusal throttle that reserves its window before the insert, a
+per-account `log_session` budget of 60 a day, 20 new MCP connections an hour, a workout
+lock against duplicate exercise adds, a narrower preview snapshot); #629 was closed by a
+maintainer decision on its two remaining items. No revert, no external PR in the window.
+#639 is open and left out.
+
+**Operator authorizations.** One. #631 (#331, an external author's plan), paths
+`lib/mcp/**`, `prisma/schema.prisma`, `prisma/migrations/**`, `app/api/mcp-tokens/**` and
+`messages/**`, the same words as on #618 to #626: "tu peux conrriger ce que t'as vu |
+scope chosen: Whole #331 plan + #616 | Ok pour ta proposiiton", dated 2026-12-08 (lesson
+L75). #633, #635, #637 and #638 implement maintainer issues and need none; #634 touches no
+hard-block path.
+
+**Trust policy at merge.** Rollback tags at the pre-merge `main`, checked on the remote:
+`autonomy-baseline-2026-12-10-631` (`ee6d318`), `-633` (`9a0bf81`), `-635` (`363e406`) and
+`-638` (`6c92374`) and `-637` (`77b75cb`); none for #634. Review records on the merged
+PRs: 12, all by Opus 5.5, two `needs-changes`, each followed by a ready record of the same
+lenses on the fixed head. #631: 2 ready
+(security and threat-model: 3 minor, 1 nit; correctness and tests: 2 minor, 4 nit; all
+filed as #632). #633: 2 ready (security and threat-model on `f6a9b85`; correctness and
+tests on the `update-branch` head `bf688ce`, whose minor was the `log_session` regression,
+fixed in #635). #634: 2 (a stop on `ecd911b`: a stored 0 kg x 1 set matched any strength
+replay, lesson L81; ready on `9a8f744`). #635: 2 ready (residuals filed as #636). #638: 1
+ready with all four lenses. #637: 3 (security and threat-model `needs-changes` on
+`1504bda`, a major: parallel refused calls all passed the refusal throttle, lesson L81;
+ready on the round-1 head `13e9deb`; correctness and tests ready on `1504bda`). The #633
+correctness record says `createdAt`
+`2026-12-10T12:00:00.000Z` for a comment posted at 10:44:47 UTC, a recurrence of L68.
+
+**Green gate.** Ledger `verify` lines from the #630 merge to the #638 merge: 13, all
+`--full`: 7 green, 6 red, none interrupted; two more `--full` lines, both green, come
+before the #637 merge (#639's `756a0ec` and #637's `13e9deb`). Every merged PR has a green
+`--full` line on the tree of its reviewed head: #631 `0748187` (tree `123fd59`), #633
+`f6a9b85` (`eae0bc2`), #634 `9a8f744` (`2f20107`), #635 `d3ec168` (`675cb95`), #638
+`070b52b` (`ccad0f2`), #637 `13e9deb` (`dbdb775`, with the symlink). #633 and #635 merged
+on a merge of `main` after the gated head (`bf688ce`, `958c145`; lesson L76). The red
+runs: #635 `a5edb76` three times (twice at the unit tier on 5 s timeouts in unrelated
+component tests at a load near 22, per its body, while #634's gates overlapped; once at
+the integration tier on the real backup version pins fixed in `d3ec168`), #634 `9a8f744`
+twice at the unit tier (then green on the same tree, 11:35 to 11:48 UTC) and #638
+`070b52b` once at the unit tier (timeouts in untouched tests, green on the same tree at
+12:54 UTC). No red run was pushed on (L61, L74). #637's green lines (`1504bda` at 12:48,
+`13e9deb` at 13:09 UTC) carry `treeSha` `4594b97` and `dbdb775`: each commit's tree plus
+the `node_modules` symlink, which the merge gate accepts (the rule now written in
+`06-orchestration.md`). #637 merged at `e6b8cae`, a merge of `main` after `13e9deb`
+(lesson L76).
+
+**Process.** #633 resumed #627's branch after #627's squash merge; its merge of `main`
+brought back the fragment the #630 write-up had folded, removed by hand (lesson L78). The
+`update-branch` of #633 after #631 merged was clean, yet it widened `log_session`'s name
+matching; a fresh correctness review caught it and #635 fixed it 91 minutes after #633
+merged (lesson L79). The development model hit its usage limit mid-wave; by the
+orchestrator's account the failed agents held dispatch slots until the idle window ran
+out, and every finished agent in the ledger that day ran on Opus 5.5 (lesson L80).
+
+**Still open.**
+- #593: open; #639 (sets table tests) is in review.
+- #496: open after #634.
+
+**One metric.** 6 PRs merged, 0 abandoned, 0 reverted. Token spend: 19 agents with a ledger
+line on 2026-12-10 outside #630's own reviews, through 13:12 UTC (#637's and #639's work up
+to then included): all Opus 5.5, 794 responses, 481,638 output tokens, 91.2 M cache-read and 3.39 M
+cache-write tokens, about $44.81 at the list prices in `automation/usage/prices.ts`. 13 of
+them carry a PR in `prRefs` (the reviewers); the implementers carry none, so the split per
+PR is partial. The orchestrating session has no session line yet, so cost per accepted
+change is not computed.
+
+**Lessons.** L78 to L81 (new): a branch resumed after a squash merge re-adds that PR's
+fragment; a clean merge of `main` can change what the PR does, so the callers a sibling
+brought in get a correctness read; a usage limit fails a wave and the failed agents hold
+dispatch slots for up to an hour; an equivalence check under several readings is as loose
+as the loosest, and a throttle reserves before it awaits. L68 gains a recurrence note.
+Review minors from #630 carried here: L72 now names the test-infra `flock`, L75's trigger
+says the question named the steps and paths, L71 and `06-orchestration.md` state that
+only `treeChanged: false` lines carry a `treeSha` and how the `node_modules` symlink shows
+in it, the README audit sentence says retention is per user, and this log's "the option he
+picked" now reads "they picked". -> `implement-issue` step 3, `ship-pr` step 4,
+`06-orchestration.md`.
+
+**Media.** No re-shoot. The Plan today context changes are not visible on a page; the
+"Workout history" permission is on the settings page and the agent badge shows only on a
+session with an `importKey`, which the demo seed does not create. Owed, as before: the
+settings page (MCP scopes and recent calls), the session start page with the Plan today
+preview, the program editor with cardio rows, `print-sheet.png`, and the recorded session
+clip (past its staleness cap).

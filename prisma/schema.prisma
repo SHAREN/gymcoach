@@ -29,6 +29,16 @@ model User {
   // Preferred weight unit for display and input. Data is always stored in kg;
   // this only affects the presentation layer. Default keeps existing users on kg.
   unit              WeightUnit         @default(KG)
+  // Preferred distance unit for cardio display and input (issue #582). Cardio
+  // distance is always stored in meters; this only affects the presentation
+  // layer. Null = automatic: follows the weight unit (LB reads miles, KG
+  // kilometers), the rule pace and speed already used. See cardioDistanceUnit
+  // in lib/cardio.ts.
+  distanceUnit      DistanceUnitPreference?
+  // Preferred effort scale for display and input (issue #390). Effort is always
+  // stored as RIR on the set; this only affects the presentation layer. Default
+  // keeps existing users on RIR.
+  effortScale       EffortScale        @default(RIR)
   // End of the user's planned deload week (issue #112). While this timestamp
   // is in the future, load suggestions apply the planned-deload step-down.
   // Null or in the past = no planned deload (backward-safe additive column).
@@ -43,6 +53,9 @@ model User {
   // explicit UNKNOWN after normalization; it is never interpreted as healthy.
   coachingProfile          Json?
   coachingProfileUpdatedAt DateTime?
+  // Target bodyweight in kg (issue #398), drawn as a goal line on the
+  // bodyweight chart. Null = no goal (backward-safe additive column).
+  bodyweightGoalKg  Float?
   createdAt         DateTime           @default(now())
   programs          Program[]
   sessions          Session[]
@@ -57,7 +70,9 @@ model User {
   gyms              Gym[]              @relation("GymOwner")
   mcpAccessTokens   McpAccessToken[]
   mcpMutations      McpMutation[]
-  activeGymId       String?
+  mcpBackfillAudits McpHistoricalEquipmentBackfillAudit[]
+  mcpWriteAudits    McpWriteAudit[]
+  activeGymId      String?
   activeGym         Gym?               @relation("ActiveGym", fields: [activeGymId], references: [id], onDelete: SetNull)
 }
 
@@ -70,7 +85,13 @@ model McpAccessToken {
   name        String
   tokenHash   String    @unique
   tokenPrefix String
+  // Deprecated since token scopes (issue #331): nothing reads it. It is still
+  // written (true only when the token holds every scope the flag used to
+  // grant) so a rollback to a version that enforces it cannot widen a token.
   canWrite    Boolean   @default(false)
+  // Per-domain write scopes, validated against MCP_SCOPES in lib/mcp/scopes.ts
+  // on write and on read. Empty means read-only.
+  scopes      String[]  @default([])
   createdAt   DateTime  @default(now())
   lastUsedAt  DateTime?
   revokedAt   DateTime?
@@ -93,6 +114,61 @@ model McpMutation {
   @@index([userId, createdAt])
 }
 
+// Audit trail of MCP historical-equipment backfills: one row per confirmed
+// apply, kept so a backfill can be listed and undone later. Gym, exercise,
+// equipment and set references are plain scalar IDs on purpose - the audit must
+// survive their deletion. Only the owning user is a real relation, so the rows
+// go away with the account.
+model McpHistoricalEquipmentBackfillAudit {
+  id                String    @id @default(cuid())
+  userId            String
+  user              User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  gymId             String
+  exerciseId        String
+  equipmentId       String
+  setIds            String[]
+  equipmentSnapshot Json
+  createdAt         DateTime  @default(now())
+  undoneAt          DateTime?
+
+  @@index([userId, createdAt])
+}
+
+// MCP write audit log (issue #331): one append-only row per call of an MCP
+// write tool, refusals and failures included. The success row is written in
+// the same transaction as the write (lib/mcp/write-audit.ts), so a write that
+// cannot be audited does not happen. tokenId is a plain scalar like the
+// backfill audit's references: the row outlives a revoked token. Arguments
+// are kept only as a SHA-256 hash plus a size-capped summary, never raw.
+// Retention: the newest MCP_WRITE_AUDIT_MAX_ROWS rows per user, none older
+// than MCP_WRITE_AUDIT_MAX_AGE_DAYS. Separate from the backfill audit, which
+// holds undo data.
+model McpWriteAudit {
+  id          String          @id @default(cuid())
+  userId      String
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  tokenId     String
+  tool        String
+  scope       String
+  outcome     McpWriteOutcome
+  // Short machine code of a REFUSED or ERROR row (missing_scope, not_found...).
+  errorCode   String?
+  argsHash    String
+  argsSummary Json
+  createdAt   DateTime        @default(now())
+
+  @@index([userId, createdAt])
+  @@index([tokenId, createdAt])
+  // The instance-wide sweep of expired rows (users who stopped using MCP).
+  @@index([createdAt])
+}
+
+enum McpWriteOutcome {
+  OK
+  REFUSED
+  ERROR
+}
+
 enum Sex {
   MALE
   FEMALE
@@ -102,6 +178,20 @@ enum Sex {
 enum WeightUnit {
   KG
   LB
+}
+
+// The unit cardio distance is shown and typed in (issue #582). Storage is
+// always meters.
+enum DistanceUnitPreference {
+  KM
+  MI
+}
+
+// How effort is shown and entered (issue #390). Storage is always Set.rir;
+// RPE is a presentation of it (RPE = 10 - RIR).
+enum EffortScale {
+  RIR
+  RPE
 }
 
 enum TrainingGoal {
@@ -163,8 +253,12 @@ model Exercise {
   // Versioned multi-muscle/movement/fatigue/joint classification. Missing data
   // remains explicit UNKNOWN/UNCLASSIFIED rather than silently becoming zero load.
   loadProfile       Json                   @default("{\"version\":1,\"algorithmVersion\":\"2026-07-18-multi-muscle-v1\",\"classification\":\"UNCLASSIFIED\",\"provenance\":\"UNCLASSIFIED\",\"confidence\":\"UNKNOWN\",\"primaryMuscles\":{\"state\":\"UNKNOWN\",\"entries\":[]},\"secondaryMuscles\":{\"state\":\"UNKNOWN\",\"entries\":[]},\"movementPatterns\":{\"state\":\"UNKNOWN\",\"entries\":[]},\"fatigueTags\":{\"state\":\"UNKNOWN\",\"entries\":[]},\"jointStress\":{\"state\":\"UNKNOWN\",\"entries\":[]}}")
+  // Starred by the user: pinned at the top of the catalog and of the
+  // in-session add/replace pickers (issue #404).
+  isFavorite        Boolean                @default(false)
   createdAt         DateTime               @default(now())
   programExercises  ProgramExercise[]
+  sessionExercises  SessionExercise[]
   sets              Set[]
   goals             ExerciseGoal[]
   gymConfigs        GymExerciseConfig[]
@@ -227,14 +321,14 @@ enum ExerciseCategory {
 }
 
 model Program {
-  id          String    @id @default(cuid())
+  id          String      @id @default(cuid())
   userId      String
-  user        User      @relation(fields: [userId], references: [id])
+  user        User        @relation(fields: [userId], references: [id])
   name        String
   description String?
   phase       String
-  isActive    Boolean   @default(false)
-  startDate   DateTime  @default(now())
+  isActive    Boolean     @default(false)
+  startDate   DateTime    @default(now())
   endDate     DateTime?
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt
@@ -247,10 +341,21 @@ model Program {
   // deterministic program-design contract/version used at validation time; it
   // does not identify or imply an embedded LLM.
   methodologyVersion String?
+  // What the program is (issue #611, additive): STANDARD for every program a
+  // user builds, imports or generates for review; GENERATED_SESSIONS for the
+  // one program "Plan today for me" saves its sessions in. The app finds that
+  // program by this marker, never by its name, and shows it under a
+  // translated label while it keeps its default name.
+  kind        ProgramKind @default(STANDARD)
   workouts    Workout[]
   sessions    Session[]
 
   @@index([parentProgramId])
+}
+
+enum ProgramKind {
+  STANDARD
+  GENERATED_SESSIONS
 }
 
 model Workout {
@@ -260,8 +365,16 @@ model Workout {
   name      String
   dayOfWeek Int?
   order     Int
+  // Draft id of a "Plan today for me" session (issue #611, additive): set
+  // only on a workout saved by its Start step, NULL everywhere else. A retried
+  // Start with the same draft finds this workout instead of saving a second
+  // one, and only workouts carrying it are ever pruned from the generated
+  // sessions program.
+  draftId   String?
   exercises ProgramExercise[]
   sessions  Session[]
+
+  @@unique([programId, draftId])
 }
 
 model ProgramExercise {
@@ -289,6 +402,30 @@ model ProgramExercise {
   // derived from exercise category and muscle group.
   fatigueRate        Float?
   loadAdjustmentPct  Float?
+  // Cardio target (issue #558, slice 1, additive): the prescription of a
+  // CARDIO exercise is a duration in seconds (>= 1 when set) and an optional
+  // distance in meters, mirroring Set.durationSec / Set.distanceM. NULL on
+  // strength exercises and on cardio rows created before these columns
+  // existed. The strength columns above stay required and keep their defaults
+  // on a cardio row, so every existing reader keeps working.
+  targetDurationSec  Int?
+  targetDistanceM    Float?
+  // Cardio intensity (issue #558, slice 2, additive): a target effort on the
+  // 1 to 10 RPE scale and a target heart rate range in bpm (40 to 250, both
+  // bounds or neither, min <= max), enforced by the Zod schemas of every
+  // writer. Only set next to targetDurationSec; NULL everywhere else.
+  targetRpe          Int?
+  targetHrMin        Int?
+  targetHrMax        Int?
+  // Machine settings of the cardio target (issue #558, slice 3, additive):
+  // the speed to set in km/h (above 0, up to 100; typed and shown in mph for a
+  // miles user, lib/cardio-machine), the incline in percent (-15 to 40,
+  // negative for a decline, stored to one decimal) and the resistance level
+  // of the console (1 to 100), each optional, enforced by the Zod schemas of
+  // every writer. Only set next to targetDurationSec; NULL everywhere else.
+  targetSpeedKmh        Float?
+  targetInclinePct      Float?
+  targetResistanceLevel Int?
 }
 
 enum SetAutoregulationMode {
@@ -312,8 +449,56 @@ model Session {
   gymId      String?
   gym        Gym?      @relation(fields: [gymId], references: [id], onDelete: SetNull)
   sets       Set[]
+  // Freestyle sessions (issue #388): true for a session started without a
+  // workout. A NULL workoutId alone does not say that: an imported session
+  // and a session whose workout or program was deleted have none either.
+  freestyle  Boolean   @default(false)
+  // A freestyle session keeps its own exercise list here, so adding or
+  // removing an exercise never touches a saved program. Always empty for a
+  // session run from a workout.
+  exercises  SessionExercise[]
+  // Heart rate of an attached watch recording (issue #562, additive): the
+  // average over the whole session, in bpm. 40..250 when present (enforced by
+  // every writer), NULL on a session without an attached file.
+  avgHr      Int?
+  // Peak heart rate of the attached recording in bpm (issue #562, additive).
+  // 40..250 when present (enforced by every writer), NULL otherwise.
+  maxHr      Int?
+  // Downsampled heart rate curve of the attached recording (issue #562,
+  // additive): a JSON array of up to a few hundred points [{ t, hr }] where
+  // t = seconds from the start of the recording and hr = bpm. NULL on a
+  // session without an attached file.
+  hrTrack    Json?
+  // Idempotency key of a session written by the MCP log_session tool (issue
+  // #331, additive): chosen by the agent for one imported workout (a photo
+  // of a paper sheet, a notebook page), so an import it retries returns the
+  // session already saved instead of creating a duplicate. Unique per user;
+  // NULL on every session logged in the app or written before the column.
+  importKey  String?
 
+  @@unique([userId, importKey])
   @@index([userId, startedAt])
+}
+
+// One exercise of a freestyle session (issue #388, additive): the row the live
+// runner shows in place of a ProgramExercise when the session has no workout.
+// An exercise appears at most once per session, like in a workout (issue #379).
+model SessionExercise {
+  id            String   @id @default(cuid())
+  sessionId     String
+  session       Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  exerciseId    String
+  exercise      Exercise @relation(fields: [exerciseId], references: [id])
+  order         Int
+  targetSets    Int
+  targetRepsMin Int
+  targetRepsMax Int
+  targetRIR     Int
+  restSec       Int
+
+  @@unique([sessionId, exerciseId])
+  @@index([sessionId, order])
+  @@index([exerciseId])
 }
 
 model Gym {
@@ -460,11 +645,32 @@ model Set {
   // file import carries over manual logging. 40..250 when present (enforced
   // by every writer), NULL on strength sets and on cardio logged without it.
   avgHr                          Int?
+  // Machine settings of a cardio set (issue #558, slice 3, additive): what
+  // the console was set to. Speed in km/h (above 0, up to 100), incline in
+  // percent (-15 to 40, negative for a decline, one decimal), resistance level (1 to 100),
+  // each optional and enforced by every writer (lib/cardio-machine). NULL on
+  // strength sets, on cardio logged without them and on every row written
+  // before the columns existed. speedKmh is the setting the user typed, not
+  // the average derived from durationSec and distanceM.
+  speedKmh                       Float?
+  inclinePct                     Float?
+  resistanceLevel                Int?
   // Maximum (peak) heart rate in bpm (issue #203, additive): the companion HR
   // metric watches record, carried in the same TCX exports. 40..250 when
   // present (enforced by every writer), NULL on strength sets and on cardio
   // logged without it.
   maxHr                          Int?
+  // Heart rate of the set read from the watch file attached to its session
+  // (issue #576, additive): average and peak, in bpm, of the samples between
+  // the previous set's completedAt (or the session start) and this set's
+  // completedAt (lib/set-heart-rate.ts). 40..250 when present. Written only
+  // by POST /api/sessions/[id]/watch-file and cleared by its DELETE, never by
+  // the user: avgHr / maxHr above stay what was logged or imported on a
+  // cardio set, and stay the only heart rate the conditioning stats read.
+  // NULL without an attached file, on a set outside the recording and on a
+  // set logged after the session was finished.
+  watchAvgHr                     Int?
+  watchMaxHr                     Int?
   // Downsampled pace/HR track of an imported cardio activity (issue #254,
   // additive): a JSON array of up to a few hundred points
   // [{ t, d?, hr? }] where t = seconds from the start, d = cumulative meters,
@@ -473,8 +679,25 @@ model Set {
   notes                          String?
   isWarmup                       Boolean       @default(false)
   isDropSet                      Boolean       @default(false)
+  // Block of a deliberately repeated exercise (issue #429, additive): when a
+  // workout programs the same exercise more than once (5/3/1 BBB: the main
+  // sets, then 5x10 of the same lift), the 0-based occurrence, in workout
+  // order, of the row this set was logged against. NULL when the exercise
+  // appears once, and on every row written before the column existed; readers
+  // treat NULL as the first occurrence (lib/exercise-blocks.ts).
+  block                          Int?
+  // Idempotency key of a set sent by the offline queue (issue #496, additive):
+  // the client's local id of the queued set (lib/sync.ts). A flush that took
+  // over a row from a tab that died mid-request sends it again with the same
+  // key, and POST /api/sessions/[id]/sets answers with the set already
+  // recorded instead of a second one (or a 409 when the payload differs).
+  // Unique per session, and so per user, since a session has one owner. NULL
+  // on every row written before the column and on every set sent without a key
+  // (history editor, imports, MCP, older clients); NULLs never collide.
+  clientKey                      String?
   completedAt                    DateTime      @default(now())
 
+  @@unique([sessionId, clientKey])
   @@index([exerciseId, completedAt])
   // Leading on gymEquipmentId so the FK referential action (ON DELETE SET
   // NULL, executed by Postgres since relationMode is unset) can locate the

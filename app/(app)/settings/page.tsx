@@ -6,10 +6,13 @@ import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { SettingsClient } from '@/components/settings/settings-client';
 import { ProfileSection } from '@/components/settings/profile-section';
 import { ImportSection } from '@/components/settings/import-section';
+import { cardioDistanceUnit } from '@/lib/cardio';
 import { GymProfilesSection } from '@/components/settings/gym-profiles-section';
 import { McpSection } from '@/components/settings/mcp-section';
 import { CoachingProfileSection } from '@/components/settings/coaching-profile-section';
 import { normalizeCoachingProfile } from '@/lib/schemas/coaching-profile';
+import { parseStoredMcpScopes } from '@/lib/mcp/scopes';
+import { GYMCOACH_MCP_GRANTABLE_SCOPES } from '@/lib/mcp/server';
 
 export default async function SettingsPage() {
   const t = await getTranslations('settings');
@@ -28,6 +31,8 @@ export default async function SettingsPage() {
         coachingProfile: true,
         coachingProfileUpdatedAt: true,
         unit: true,
+        distanceUnit: true,
+        effortScale: true,
         activeGymId: true,
       },
     }),
@@ -47,7 +52,7 @@ export default async function SettingsPage() {
         id: true,
         name: true,
         tokenPrefix: true,
-        canWrite: true,
+        scopes: true,
         createdAt: true,
         lastUsedAt: true,
       },
@@ -83,6 +88,8 @@ export default async function SettingsPage() {
             goal: user?.goal ?? null,
             weeklyFrequency: user?.weeklyFrequency ?? null,
             unit: user?.unit ?? 'KG',
+            distanceUnit: user?.distanceUnit ?? null,
+            effortScale: user?.effortScale ?? 'RIR',
           }}
         />
 
@@ -96,11 +103,13 @@ export default async function SettingsPage() {
           exercises={exercises}
         />
 
-        <ImportSection />
+        <ImportSection distanceUnit={cardioDistanceUnit(user)} />
 
         <McpSection
+          grantableScopes={GYMCOACH_MCP_GRANTABLE_SCOPES}
           initialTokens={mcpTokens.map((token) => ({
             ...token,
+            scopes: parseStoredMcpScopes(token.scopes),
             createdAt: token.createdAt.toISOString(),
             lastUsedAt: token.lastUsedAt?.toISOString() ?? null,
           }))}

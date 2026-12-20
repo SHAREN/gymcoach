@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { stripLeadingReasoning } from '@/lib/llm/reasoning';
 import {
   AVG_HR_MAX,
   AVG_HR_MIN,
@@ -34,7 +35,7 @@ const strengthParseSchema = z.object({
   weight: z.number().min(0).max(PARSE_WEIGHT_MAX),
   reps: z.number().int().min(1).max(100),
   // Reps in reserve, optional. Absent when the text gives no effort cue.
-  rir: z.number().int().min(0).max(5).optional(),
+  rir: z.number().min(0).max(5).multipleOf(0.5).optional(),
 });
 
 const cardioParseSchema = z.object({
@@ -57,8 +58,10 @@ export type CardioParse = z.infer<typeof cardioParseSchema>;
 
 // Pulls a JSON object out of a model response: tolerates code fences and
 // surrounding prose by slicing from the first '{' to the last '}'. Mirrors
-// extractJsonObject in program-generation so both LLM consumers behave alike.
-export function extractJsonObject(text: string): string | null {
+// extractJsonObject in program-generation so both LLM consumers behave alike,
+// including the leading reasoning block (<think>...</think>) dropped first.
+export function extractJsonObject(rawText: string): string | null {
+  const text = stripLeadingReasoning(rawText);
   const fenced = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
   const body = fenced?.[1] ?? text;
   const start = body.indexOf('{');

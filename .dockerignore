@@ -12,5 +12,7 @@ docs
 *.md
 docker/postgres-data
 coverage
+automation
+evals
 .turbo
 .vercel
