@@ -1399,6 +1399,34 @@ export async function POST(req: Request) {
               importKey,
             },
           });
+          // Older formats only used the list for freestyle. Version 20 also
+          // records legacy membership for planned sessions, independent of targets.
+          // Restore it before sets: older databases can synthesize membership
+          // on set insert, and must not replace the explicit saved prescription.
+          if ((!workout || payload.version >= LEGACY_MEMBERSHIP_VERSION) && s.exercises?.length) {
+            const seen = new Set<string>();
+            const listRows = s.exercises.flatMap((row) => {
+              const exId = exerciseIdByName.get(row.exerciseName);
+              if (!exId || seen.has(exId)) return [];
+              seen.add(exId);
+              return [
+                {
+                  sessionId: session.id,
+                  exerciseId: exId,
+                  order: row.order,
+                  targetSets: row.targetSets,
+                  targetRepsMin: row.targetRepsMin,
+                  targetRepsMax: row.targetRepsMin == null || row.targetRepsMax == null
+                    ? row.targetRepsMax
+                    : Math.max(row.targetRepsMin, row.targetRepsMax),
+                  targetRIR: row.targetRIR,
+                  restSec: row.restSec,
+                },
+              ];
+            });
+            if (listRows.length > 0) await tx.sessionExercise.createMany({ data: listRows });
+          }
+
           const setRows = s.sets.flatMap((set) => {
             const exId = set.exerciseName ? exerciseIdByName.get(set.exerciseName) : undefined;
             if (!exId) return [];
@@ -1441,32 +1469,6 @@ export async function POST(req: Request) {
             ];
           });
           if (setRows.length > 0) await tx.set.createMany({ data: setRows });
-
-          // Older formats only used the list for freestyle. Version 20 also
-          // records legacy membership for planned sessions, independent of targets.
-          if ((!workout || payload.version >= LEGACY_MEMBERSHIP_VERSION) && s.exercises?.length) {
-            const seen = new Set<string>();
-            const listRows = s.exercises.flatMap((row) => {
-              const exId = exerciseIdByName.get(row.exerciseName);
-              if (!exId || seen.has(exId)) return [];
-              seen.add(exId);
-              return [
-                {
-                  sessionId: session.id,
-                  exerciseId: exId,
-                  order: row.order,
-                  targetSets: row.targetSets,
-                  targetRepsMin: row.targetRepsMin,
-                  targetRepsMax: row.targetRepsMin == null || row.targetRepsMax == null
-                    ? row.targetRepsMax
-                    : Math.max(row.targetRepsMin, row.targetRepsMax),
-                  targetRIR: row.targetRIR,
-                  restSec: row.restSec,
-                },
-              ];
-            });
-            if (listRows.length > 0) await tx.sessionExercise.createMany({ data: listRows });
-          }
         }
 
         for (const c of payload.coachSessions ?? []) {

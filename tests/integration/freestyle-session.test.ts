@@ -658,8 +658,30 @@ it('preserves planned legacy membership and absent targets through v20 backup an
   expect(dump.sessions[0].exercises[0]).toMatchObject({ exerciseName: 'Bench', ...absent });
   const target = await db.user.create({ data: { email: 'legacy-membership-target@test.dev', passwordHash: 'x' } });
   actAs(target.id);
-  const res = await postBackup(jsonReq('POST', { payload: dump, confirmReplace: true }));
-  expect(res.status).toBe(200);
+  // Native CI has no legacy Set trigger. Approximate its exact contract:
+  // a Set insert supplies the join row only when none exists. The app must
+  // restore explicit membership before touching Sets, without disabling it.
+  await db.$executeRawUnsafe(`
+    CREATE FUNCTION test_legacy_restore_membership() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      INSERT INTO "SessionExercise" ("id", "sessionId", "exerciseId", "order")
+      VALUES ('fixture_' || NEW."id", NEW."sessionId", NEW."exerciseId", 0)
+      ON CONFLICT ("sessionId", "exerciseId") DO NOTHING;
+      RETURN NEW;
+    END;
+    $$
+  `);
+  try {
+    await db.$executeRawUnsafe(`
+      CREATE TRIGGER test_legacy_restore_membership AFTER INSERT ON "Set"
+      FOR EACH ROW EXECUTE FUNCTION test_legacy_restore_membership()
+    `);
+    const res = await postBackup(jsonReq('POST', { payload: dump, confirmReplace: true }));
+    expect(res.status).toBe(200);
+  } finally {
+    await db.$executeRawUnsafe('DROP TRIGGER IF EXISTS test_legacy_restore_membership ON "Set"');
+    await db.$executeRawUnsafe('DROP FUNCTION test_legacy_restore_membership()');
+  }
   const restored = await db.session.findFirstOrThrow({
     where: { userId: target.id },
     include: { exercises: { orderBy: { order: 'asc' }, include: { exercise: true } }, sets: true },
