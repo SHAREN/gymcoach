@@ -128,6 +128,41 @@ export function constructiblePlateLoadedWeights(
   };
 }
 
+// Item types whose saved weight options describe a real stack, in the same
+// sense gymWeightOptions reads them below.
+const STACK_BEARING_EQUIPMENT_TYPES: readonly EquipmentType[] = ['MACHINE', 'CABLE', 'OTHER'];
+
+// Whether a physical item's stack may be copied onto an exercise's saved load
+// options. The item has to carry a stack at all, and the exercise's own type
+// decides whether that stack applies to it. OTHER is the default equipment
+// type rather than a deliberate choice, so an OTHER exercise linked to a
+// machine or cable item never inherits the item's stack (issue #348).
+export function itemStackAppliesToExercise(
+  exerciseEquipmentType: EquipmentType,
+  itemEquipmentType: EquipmentType,
+): boolean {
+  if (!STACK_BEARING_EQUIPMENT_TYPES.includes(itemEquipmentType)) return false;
+  if (exerciseEquipmentType === 'MACHINE' || exerciseEquipmentType === 'CABLE') return true;
+  return exerciseEquipmentType === 'OTHER' && itemEquipmentType === 'OTHER';
+}
+
+// Whether a stack the item had been copying onto an exercise stops applying
+// when the item is written with a new type. Only that transition clears the
+// options the exercise holds; a type change the stack never applied under
+// leaves deliberate load options alone, which is the kettlebell-rack case of
+// #324 (issue #386).
+export function itemStackStopsApplying(
+  exerciseEquipmentType: EquipmentType,
+  previousItemEquipmentType: EquipmentType | null | undefined,
+  nextItemEquipmentType: EquipmentType,
+): boolean {
+  if (previousItemEquipmentType == null) return false;
+  return (
+    itemStackAppliesToExercise(exerciseEquipmentType, previousItemEquipmentType) &&
+    !itemStackAppliesToExercise(exerciseEquipmentType, nextItemEquipmentType)
+  );
+}
+
 export function gymWeightOptions(
   constraints: GymLoadConstraints | null | undefined,
   referenceWeight: number,
@@ -164,6 +199,10 @@ export function gymWeightOptions(
   }
 }
 
+// Progression-side snapping. Built on the same option list as the
+// return-to-training helpers below so the two never disagree on what a gym
+// can load: OTHER equipment with configured weight options snaps like a
+// machine, and the barbell ceiling is the shared one from gymWeightOptions.
 export function constrainGymWeight(
   targetWeight: number,
   referenceWeight: number,
@@ -173,38 +212,9 @@ export function constrainGymWeight(
     return round(targetWeight);
   }
 
-  if (constraints.equipmentOptions?.length) {
-    const normalized = gymWeightOptions(constraints, Math.max(targetWeight, referenceWeight));
-    if (normalized.length === 0) return round(targetWeight);
-    return selectDirectionalWeight(normalized, targetWeight, referenceWeight);
-  }
-
-  let options: number[] = [];
-  switch (constraints.equipmentType) {
-    case 'DUMBBELL':
-      options = constraints.dumbbellWeights ?? [];
-      break;
-    case 'BARBELL':
-      options = constructibleBarbellWeights(
-        constraints.barWeights ?? [],
-        constraints.plateWeights ?? [],
-        Math.max(targetWeight, referenceWeight),
-      );
-      break;
-    case 'MACHINE':
-    case 'CABLE':
-      options = constraints.weightOptions ?? [];
-      break;
-    case 'BODYWEIGHT':
-    case 'CARDIO':
-      return round(targetWeight);
-    default:
-      break;
-  }
-
-  const normalized = uniquePositive(options);
-  if (normalized.length === 0) return round(targetWeight);
-  return selectDirectionalWeight(normalized, targetWeight, referenceWeight);
+  const options = gymWeightOptions(constraints, Math.max(targetWeight, referenceWeight));
+  if (options.length === 0) return round(targetWeight);
+  return selectDirectionalWeight(options, targetWeight, referenceWeight);
 }
 
 export function constrainGymWeightAtOrBelow(

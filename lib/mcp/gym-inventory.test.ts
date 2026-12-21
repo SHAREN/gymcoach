@@ -266,7 +266,7 @@ describe('MCP gym inventory reads', () => {
     expect(saveDumbbells).toHaveBeenCalledWith('user-1', 'gym-1', {
       weightsKg: [10, 12],
       exerciseIds: ['dumbbell-exercise'],
-    });
+    }, expect.anything());
     expect(saveBarbell).not.toHaveBeenCalled();
     expect(updateGym).not.toHaveBeenCalled();
   });

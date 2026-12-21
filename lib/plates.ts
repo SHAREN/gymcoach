@@ -105,3 +105,28 @@ export function computePlateLoad(
     exact: remainder === 0,
   };
 }
+
+// Pick the bar whose load lands closest to the target. Distance to the target
+// comes first: a bar heavier than the target has no remainder to report (you
+// cannot remove bar weight), so ranking on the remainder alone would let it
+// outrank a lighter bar that under-loads by less. Between equally close loads
+// the one that reaches or exceeds the target wins (it leaves no remainder),
+// then the lighter bar.
+export function computeBestPlateLoad(
+  targetWeight: number,
+  barWeights: number[],
+  availablePlates: number[],
+  fallbackBarWeight: number,
+): PlateLoad {
+  const bars = barWeights.filter((bar) => Number.isFinite(bar) && bar > 0);
+  const candidates = (bars.length > 0 ? bars : [fallbackBarWeight]).map((barWeight) =>
+    computePlateLoad(targetWeight, barWeight, availablePlates),
+  );
+  const distance = (load: PlateLoad) => clean(Math.abs(load.achievedWeight - targetWeight));
+
+  return (
+    candidates.sort(
+      (a, b) => distance(a) - distance(b) || a.remainder - b.remainder || a.barWeight - b.barWeight,
+    )[0] ?? computePlateLoad(targetWeight, fallbackBarWeight, availablePlates)
+  );
+}

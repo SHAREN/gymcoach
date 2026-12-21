@@ -1,3 +1,4 @@
+import { inTransaction, type DbClient } from '@/lib/db-transaction';
 import { ApiError } from '@/lib/api';
 import { db } from '@/lib/db';
 import { rejectOwnedSystemPoolMutation } from '@/lib/gym-system-profiles';
@@ -17,21 +18,22 @@ export async function upsertOwnedGymPlatePool(
   userId: string,
   gymId: string,
   input: GymPlatePoolInput,
+  client: DbClient = db,
 ) {
-  const gym = await db.gym.findFirst({ where: { id: gymId, userId }, select: { id: true } });
+  const gym = await client.gym.findFirst({ where: { id: gymId, userId }, select: { id: true } });
   if (!gym) throw new ApiError(404, 'Gym not found.');
 
-  if (input.poolId) await rejectOwnedSystemPoolMutation(userId, input.poolId);
 
   const current = input.poolId
-    ? await db.gymPlatePool.findFirst({
+    ? await client.gymPlatePool.findFirst({
         where: { id: input.poolId, gymId, gym: { userId } },
         select: { id: true, systemBarbellFamily: true },
       })
     : null;
   if (input.poolId && !current) throw new ApiError(404, 'Gym plate pool not found.');
+  if (current?.systemBarbellFamily) throw new ApiError(409, 'System Barbell pools must be edited through the Barbell profile.');
 
-  const conflicts = await db.gymPlatePool.findFirst({
+  const conflicts = await client.gymPlatePool.findFirst({
     where: {
       gymId,
       id: current ? { not: current.id } : undefined,
@@ -41,7 +43,7 @@ export async function upsertOwnedGymPlatePool(
   });
   if (conflicts) throw new ApiError(409, 'A plate pool with this name or compatibility key already exists.');
 
-  return db.$transaction(async (tx) => {
+  return inTransaction(client, async (tx) => {
     const pool = current
       ? await tx.gymPlatePool.update({
           where: { id: current.id },

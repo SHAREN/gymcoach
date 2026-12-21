@@ -102,17 +102,13 @@ test('the current session thumbnail opens exercise detail and Back restores the 
   await expect(page.getByRole('heading', { name: 'E2E Navigation Row', level: 1 })).toBeVisible();
   await expect(page).toHaveURL(/\/exercises\/[^?]+\?returnTo=/u);
 
-  const history = page.getByTestId('exercise-history');
-  await expect(history.getByText('60 kg')).toBeVisible();
-  await expect(history.getByRole('cell', { name: '8', exact: true })).toBeVisible();
-  await expect(history.getByRole('cell', { name: '2', exact: true })).toBeVisible();
-  await expect(history.getByRole('link', { name: /Progress chart/ })).toHaveAttribute(
-    'href',
-    '/progress?exerciseId=' + secondExerciseId,
-  );
-  await expect(history.getByRole('link', { name: /Open workout/ })).toHaveAttribute(
-    'href',
-    '/history/' + historicalSessionId,
+  const history = page.locator('a[href="/history/' + historicalSessionId + '"]');
+  await expect(history.getByText('60', { exact: true })).toBeVisible();
+  await expect(history.getByText('8', { exact: true })).toBeVisible();
+  await expect(history.getByText('RIR', { exact: true })).toBeVisible();
+  await expect(history.getByText('2', { exact: true })).toBeVisible();
+  await expect(page.getByRole('link', { name: /Progress chart/ })).toHaveAttribute(
+    'href', '/progress?exerciseId=' + secondExerciseId,
   );
 
   const back = page.locator('main a').first();

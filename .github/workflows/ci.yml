@@ -8,10 +8,13 @@ on:
 env:
   TEST_DATABASE_URL: postgresql://gymcoach_test:gymcoach_test@localhost:5434/gymcoach_test
 
+# Runners are pinned to ubuntu-24.04: on ubuntu-26.04 (ubuntu-latest since
+# 2026-11-03) an image loaded from the Actions cache reports a different ID, so
+# start-postgres refuses the pinned Postgres image.
 jobs:
   quality:
     name: Lint, typecheck, unit tests
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -26,21 +29,19 @@ jobs:
 
   integration:
     name: Integration tests (Postgres)
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16-alpine
-        env:
-          POSTGRES_USER: gymcoach_test
-          POSTGRES_PASSWORD: gymcoach_test
-          POSTGRES_DB: gymcoach_test
-        ports:
-          - 5434:5432
-        options: >-
-          --health-cmd "pg_isready -U gymcoach_test"
-          --health-interval 5s --health-timeout 5s --health-retries 5
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
+      # Pinned Postgres from the Actions cache, no service container: a
+      # service image pull cannot be retried and the ECR public mirror failed
+      # about a quarter of attempts (issue #381).
+      - uses: ./.github/actions/start-postgres
+        with:
+          name: test-db
+          port: '5434'
+          user: gymcoach_test
+          password: gymcoach_test
+          db: gymcoach_test
       - uses: actions/setup-node@v5
         with:
           node-version: 22
@@ -54,7 +55,7 @@ jobs:
 
   build:
     name: Production build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -70,7 +71,7 @@ jobs:
 
   docker-smoke:
     name: Docker smoke test (production image)
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     # The image build alone can take 6-8 minutes on a cold GHA cache since the
     # exercise-media and MCP/i18n dependencies landed; 10 was hit twice.
     timeout-minutes: 15
@@ -85,43 +86,28 @@ jobs:
           tags: gymcoach:smoke
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Create the smoke network
+        run: docker network create smoke
       - name: Start Postgres
+        uses: ./.github/actions/start-postgres
+        with:
+          name: smoke-db
+          network: smoke
+          user: gymcoach
+          password: gymcoach
+          db: gymcoach
+      # No command: the image's own ENTRYPOINT and CMD run, as in the compose
+      # files. The entrypoint applies the migrations, then starts the server;
+      # the probe below registers a user, which fails on an unmigrated database.
+      - name: Start the app (image defaults - the entrypoint migrates, then the server starts)
         run: |
-          docker network create smoke
-          # The ECR public mirror intermittently answers "toomanyrequests: Rate
-          # exceeded" (same transient the service-container jobs hit at
-          # "Initialize containers"); retry the pull with backoff instead of
-          # failing the whole job on the first 429.
-          for attempt in $(seq 1 5); do
-            if docker pull -q public.ecr.aws/docker/library/postgres:16-alpine; then
-              break
-            fi
-            if [ "$attempt" = "5" ]; then
-              echo "Could not pull the Postgres image after 5 attempts" >&2
-              exit 1
-            fi
-            echo "Pull attempt $attempt failed (rate limited?), retrying in 20s..."
-            sleep 20
-          done
-          docker run -d --name smoke-db --network smoke \
-            -e POSTGRES_USER=gymcoach -e POSTGRES_PASSWORD=gymcoach -e POSTGRES_DB=gymcoach \
-            public.ecr.aws/docker/library/postgres:16-alpine
-          for i in $(seq 1 30); do
-            if docker exec smoke-db pg_isready -U gymcoach -d gymcoach >/dev/null 2>&1; then
-              echo "Postgres is ready"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "Postgres did not become ready in time" >&2
-          exit 1
-      - name: Start the app (migrate deploy + server, same command as prod compose)
-        run: |
+          # The image's own HEALTHCHECK command runs, only more often than its
+          # 30 s default so the health step below does not wait on the clock.
           docker run -d --name smoke-app --network smoke -p 3000:3000 \
+            --health-interval 5s \
             -e DATABASE_URL=postgresql://gymcoach:gymcoach@smoke-db:5432/gymcoach \
             -e JWT_SECRET=docker-smoke-ci-secret-at-least-32-characters \
-            gymcoach:smoke \
-            sh -c "node node_modules/prisma/build/index.js migrate deploy && node server.js"
+            gymcoach:smoke
       - name: Probe the image (login page, register, login)
         run: |
           set -u
@@ -163,6 +149,42 @@ jobs:
             exit 1
           fi
           echo "POST /api/auth/login -> 200"
+      - name: Health endpoint and container healthcheck
+        run: |
+          set -u
+          # Unauthenticated, exact body, nothing else in it.
+          code=$(curl -s --max-time 10 -o /tmp/health.json -w '%{http_code}' http://localhost:3000/api/health)
+          body=$(cat /tmp/health.json)
+          if [ "$code" != "200" ] || [ "$body" != '{"status":"ok"}' ]; then
+            echo "GET /api/health -> $code $body" >&2
+            exit 1
+          fi
+          echo "GET /api/health -> 200 $body"
+
+          # The image HEALTHCHECK (node /app/healthcheck.cjs, no curl in the
+          # image) must turn the container healthy.
+          status=unknown
+          for i in $(seq 1 30); do
+            status=$(docker inspect -f '{{.State.Health.Status}}' smoke-app 2>/dev/null || echo unknown)
+            if [ "$status" = "healthy" ]; then break; fi
+            sleep 2
+          done
+          if [ "$status" != "healthy" ]; then
+            echo "smoke-app never became healthy (last status: $status)" >&2
+            docker inspect -f '{{json .State.Health}}' smoke-app >&2 || true
+            exit 1
+          fi
+          echo "smoke-app is healthy"
+
+          # Database gone: 503 with the fixed body, and no detail about why.
+          docker stop smoke-db >/dev/null
+          code=$(curl -s --max-time 10 -o /tmp/health.json -w '%{http_code}' http://localhost:3000/api/health)
+          body=$(cat /tmp/health.json)
+          if [ "$code" != "503" ] || [ "$body" != '{"status":"unavailable"}' ]; then
+            echo "GET /api/health without a database -> $code $body" >&2
+            exit 1
+          fi
+          echo "GET /api/health without a database -> 503 $body"
       - name: Container logs (on failure)
         if: failure()
         run: |
@@ -173,24 +195,22 @@ jobs:
 
   e2e:
     name: End to end (Playwright)
-    runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: public.ecr.aws/docker/library/postgres:16-alpine
-        env:
-          POSTGRES_USER: gymcoach_test
-          POSTGRES_PASSWORD: gymcoach_test
-          POSTGRES_DB: gymcoach_test
-        ports:
-          - 5434:5432
-        options: >-
-          --health-cmd "pg_isready -U gymcoach_test"
-          --health-interval 5s --health-timeout 5s --health-retries 5
+    runs-on: ubuntu-24.04
     env:
       DATABASE_URL: postgresql://gymcoach_test:gymcoach_test@localhost:5434/gymcoach_test
       JWT_SECRET: e2e-test-secret-at-least-32-characters
     steps:
       - uses: actions/checkout@v5
+      # Pinned Postgres from the Actions cache, no service container: a
+      # service image pull cannot be retried and the ECR public mirror failed
+      # about a quarter of attempts (issue #381).
+      - uses: ./.github/actions/start-postgres
+        with:
+          name: test-db
+          port: '5434'
+          user: gymcoach_test
+          password: gymcoach_test
+          db: gymcoach_test
       - uses: actions/setup-node@v5
         with:
           node-version: 22

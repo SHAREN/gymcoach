@@ -7,6 +7,15 @@ import {
   MIN_LOAD_ADJUSTMENT_PCT,
 } from '@/lib/intra-set-autoregulation';
 import { MAX_SUPERSET_GROUP, MIN_SUPERSET_GROUP } from '@/lib/supersets';
+import {
+  targetDistanceMSchema,
+  targetDurationSecSchema,
+  targetHrBpmSchema,
+  targetInclinePctSchema,
+  targetResistanceLevelSchema,
+  targetRpeSchema,
+  targetSpeedKmhSchema,
+} from '@/lib/schemas/cardio-target';
 
 export const programExerciseInputSchema = z
   .object({
@@ -38,10 +47,75 @@ export const programExerciseInputSchema = z
       .max(MAX_SUPERSET_GROUP)
       .nullable()
       .optional(),
+    // Cardio target (issue #558, slice 1): duration in seconds and optional
+    // distance in meters, same bounds as a logged cardio set. Only a CARDIO
+    // exercise may carry them - the routes refuse them on any other category,
+    // since the category is not known here. null clears the value; ABSENT
+    // leaves it unchanged on update (so a caller that only knows the strength
+    // fields, like the superset pairing, never wipes a target).
+    targetDurationSec: targetDurationSecSchema.nullable().optional(),
+    targetDistanceM: targetDistanceMSchema.nullable().optional(),
+    // Cardio intensity (issue #558, slice 2): a target effort on the 1 to 10
+    // RPE scale and a target heart rate range in bpm. Same rules as above:
+    // cardio only (checked by the routes), null clears, ABSENT leaves the
+    // stored value unchanged. The two heart rate bounds travel together.
+    targetRpe: targetRpeSchema.nullable().optional(),
+    targetHrMin: targetHrBpmSchema.nullable().optional(),
+    targetHrMax: targetHrBpmSchema.nullable().optional(),
+    // Machine settings (issue #558, slice 3): the speed to set in km/h, the
+    // incline in percent (negative for a decline) and the resistance level.
+    // Same rules again: cardio only (checked by the routes), null clears,
+    // ABSENT leaves the stored value unchanged. Each one stands alone. The
+    // incline is stored to one decimal (machineInclinePctSchema). The bounds of
+    // every cardio value are in lib/schemas/cardio-target.ts, shared with what
+    // the AI writes.
+    targetSpeedKmh: targetSpeedKmhSchema.nullable().optional(),
+    targetInclinePct: targetInclinePctSchema.nullable().optional(),
+    targetResistanceLevel: targetResistanceLevelSchema.nullable().optional(),
   })
   .refine((v) => v.targetRepsMax >= v.targetRepsMin, {
     message: 'Reps max must be >= reps min',
     path: ['targetRepsMax'],
+  })
+  // A distance is only a target next to a duration: clearing the duration
+  // while sending a distance is contradictory.
+  .refine((v) => !(v.targetDistanceM != null && v.targetDurationSec === null), {
+    message: 'A distance target needs a duration target',
+    path: ['targetDistanceM'],
+  })
+  // Same for the intensity: an effort or a heart rate is held for a duration.
+  .refine(
+    (v) =>
+      !(
+        (v.targetRpe != null || v.targetHrMin != null || v.targetHrMax != null) &&
+        v.targetDurationSec === null
+      ),
+    { message: 'An intensity target needs a duration target', path: ['targetDurationSec'] },
+  )
+  // And for the machine settings: a speed, an incline or a resistance is set
+  // for the time the effort lasts.
+  .refine(
+    (v) =>
+      !(
+        (v.targetSpeedKmh != null ||
+          v.targetInclinePct != null ||
+          v.targetResistanceLevel != null) &&
+        v.targetDurationSec === null
+      ),
+    { message: 'A machine setting needs a duration target', path: ['targetDurationSec'] },
+  )
+  // A heart rate target is a range: both bounds sent or both absent, both
+  // null or both numbers, the lower one first. So a stored row never holds
+  // half a range, and an update never has to merge one bound with the other.
+  .refine(
+    (v) =>
+      (v.targetHrMin === undefined) === (v.targetHrMax === undefined) &&
+      (v.targetHrMin === null) === (v.targetHrMax === null),
+    { message: 'A heart rate target needs both bounds', path: ['targetHrMax'] },
+  )
+  .refine((v) => v.targetHrMin == null || v.targetHrMax == null || v.targetHrMax >= v.targetHrMin, {
+    message: 'Heart rate max must be >= heart rate min',
+    path: ['targetHrMax'],
   });
 
 export type ProgramExerciseInput = z.infer<typeof programExerciseInputSchema>;

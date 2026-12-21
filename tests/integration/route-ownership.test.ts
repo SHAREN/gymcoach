@@ -7,7 +7,7 @@ import { getCurrentUserId } from '@/lib/auth';
 vi.mock('@/lib/auth', () => ({ getCurrentUserId: vi.fn() }));
 const mockUserId = vi.mocked(getCurrentUserId);
 
-import { DELETE as deleteSet } from '@/app/api/sets/[id]/route';
+import { PATCH as patchSet, DELETE as deleteSet } from '@/app/api/sets/[id]/route';
 import {
   GET as getSession,
   PUT as putSession,
@@ -16,6 +16,7 @@ import {
 import {
   GET as getExercise,
   PUT as putExercise,
+  PATCH as patchExercise,
   DELETE as deleteExercise,
 } from '@/app/api/exercises/[id]/route';
 import {
@@ -32,6 +33,7 @@ import { GET as getChat, DELETE as deleteChat } from '@/app/api/coach/chat/[id]/
 import { POST as activateProgram } from '@/app/api/programs/[id]/activate/route';
 import { POST as addWorkout } from '@/app/api/programs/[id]/workouts/route';
 import { POST as addProgramExercise } from '@/app/api/workouts/[id]/program-exercises/route';
+import { PUT as putWorkoutOrder } from '@/app/api/workouts/[id]/order/route';
 import { POST as addSet } from '@/app/api/sessions/[id]/sets/route';
 import { POST as activateGym } from '@/app/api/gyms/[id]/activate/route';
 import { POST as startSession } from '@/app/api/sessions/route';
@@ -136,6 +138,26 @@ beforeEach(() => {
   mockUserId.mockReset();
 });
 
+describe('route ownership: PATCH /api/sets/[id]', () => {
+  it('lets the owner correct strength values', async () => {
+    const { a, set } = await seed();
+    actAs(a.id);
+    const res = await patchSet(jsonReq('PATCH', { weight: 62.5, reps: 9, rir: 1 }), idParams(set.id));
+    expect(res.status).toBe(200);
+    const row = await db.set.findUnique({ where: { id: set.id } });
+    expect(row).toMatchObject({ weight: 62.5, reps: 9, rir: 1 });
+  });
+
+  it('returns 404 and keeps values when a stranger tries to patch it', async () => {
+    const { b, set } = await seed();
+    actAs(b.id);
+    const res = await patchSet(jsonReq('PATCH', { weight: 200, reps: 1, rir: 0 }), idParams(set.id));
+    expect(res.status).toBe(404);
+    const row = await db.set.findUnique({ where: { id: set.id } });
+    expect(row).toMatchObject({ weight: 60, reps: 10 });
+  });
+});
+
 describe('route ownership: DELETE /api/sets/[id]', () => {
   it('lets the owner delete their set', async () => {
     const { a, set } = await seed();
@@ -191,7 +213,7 @@ describe('route ownership: /api/exercises/[id]', () => {
     expect((await res.json()).id).toBe(exercise.id);
   });
 
-  it('returns 404 to a stranger on GET, PUT and DELETE and leaves the exercise intact', async () => {
+  it('returns 404 to a stranger on GET, PUT, PATCH and DELETE and leaves the exercise intact', async () => {
     const { b, exercise } = await seed();
     actAs(b.id);
     expect((await getExercise(new Request('http://t/api'), idParams(exercise.id))).status).toBe(404);
@@ -200,11 +222,17 @@ describe('route ownership: /api/exercises/[id]', () => {
       idParams(exercise.id),
     );
     expect(put.status).toBe(404);
+    // Starring (issue #404) is scoped the same way.
+    expect(
+      (await patchExercise(jsonReq('PATCH', { isFavorite: true }), idParams(exercise.id))).status,
+    ).toBe(404);
     expect(
       (await deleteExercise(new Request('http://t/api', { method: 'DELETE' }), idParams(exercise.id)))
         .status,
     ).toBe(404);
-    expect((await db.exercise.findUnique({ where: { id: exercise.id } }))?.name).toBe('Bench');
+    const after = await db.exercise.findUnique({ where: { id: exercise.id } });
+    expect(after?.name).toBe('Bench');
+    expect(after?.isFavorite).toBe(false);
   });
 });
 
@@ -262,6 +290,23 @@ describe('route ownership: /api/workouts/[id]', () => {
         .status,
     ).toBe(404);
     expect((await db.workout.findUnique({ where: { id: workout.id } }))?.name).toBe('Push A');
+  });
+});
+
+// Reordering (issue #557). The permutation rules live in
+// workout-order-route.test.ts; this is the cross-user case.
+describe('route ownership: /api/workouts/[id]/order', () => {
+  it('returns 404 to a stranger, even with the right ids, and leaves the order intact', async () => {
+    const { b, workout, programExercise } = await seed();
+    actAs(b.id);
+    const res = await putWorkoutOrder(
+      jsonReq('PUT', { programExerciseIds: [programExercise.id] }),
+      idParams(workout.id),
+    );
+    expect(res.status).toBe(404);
+    expect((await db.programExercise.findUnique({ where: { id: programExercise.id } }))?.order).toBe(
+      0,
+    );
   });
 });
 

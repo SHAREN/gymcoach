@@ -2,11 +2,11 @@
 
 import { useEffect, useState } from 'react';
 import { useLocale, useTranslations } from 'next-intl';
+import { aiErrorMessage, type AiErrorFields } from '@/lib/ai-error-message';
 import { Check, Minus, Plus } from 'lucide-react';
 import type { Exercise, ProgramExercise, WeightUnit } from '@/lib/prisma-client';
 import {
   displayIncrement,
-  formatWeight,
   fromDisplayWeight,
   roundWeight,
   toDisplayWeight,
@@ -19,25 +19,47 @@ import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 import { Label } from '@/components/ui/label';
 import { suggestNextWeight, weightIncrement, type ReadinessSignal } from '@/lib/progression';
-import { formatDuration, MAX_DISTANCE_M, parseDurationToSec } from '@/lib/cardio';
-import { parseSetShorthand, rpeToRir } from '@/lib/set-shorthand';
+import {
+  distanceToM,
+  formatDuration,
+  MAX_DISTANCE_M,
+  parseDurationToSec,
+  type DistanceUnit,
+} from '@/lib/cardio';
+import {
+  cardioTargetLoggerInputs,
+  cardioTargetMachineInputs,
+  distanceMToInput,
+  distanceUnitLabel,
+  formatCardioIntensity,
+  maxTargetDistance,
+} from '@/lib/cardio-target';
+import {
+  EMPTY_MACHINE_INPUTS,
+  MACHINE_INCLINE_PCT_MAX,
+  MACHINE_INCLINE_PCT_MIN,
+  MACHINE_RESISTANCE_MAX,
+  MACHINE_RESISTANCE_MIN,
+  machineInputsToSettings,
+  machineSettingsToInputs,
+  maxMachineSpeed,
+  speedUnitLabel,
+  type MachineSettingsInputs,
+} from '@/lib/cardio-machine';
+import { useDistanceUnit } from '@/components/shared/distance-unit-provider';
+import { parseSetShorthand, rpeToRecordedRir } from '@/lib/set-shorthand';
 import type { SetParseResult } from '@/lib/schemas/set-parse';
+import { effortOptions, effortTone, effortValue, formatEffort, type EffortTone } from '@/lib/effort';
+import { useEffortScale } from '@/components/shared/effort-scale-provider';
 import { PlateCalculator } from '@/components/session/plate-calculator';
 import { WarmupCalculator } from '@/components/session/warmup-calculator';
 import type { PendingSet } from '@/lib/indexeddb';
-import { SetValuePicker } from '@/components/session/set-value-picker';
 import type { SerializedLastPerformance } from './session-runner';
-import type {
-  IntraSetRecommendation,
-  IntraSetRecommendationReason,
-} from '@/lib/intra-set-autoregulation';
+import type { IntraSetRecommendation } from '@/lib/intra-set-autoregulation';
 import type { ReturnRecommendation } from '@/lib/return-to-training';
-import { estimateRepMax } from '@/lib/stats';
-import { loadPreferences, PREFERENCES_CHANGED_EVENT, type SetTableMetric } from '@/lib/preferences';
 import {
   constrainGymWeight,
   constrainGymWeightAtOrBelow,
-  gymWeightOptions,
   type GymLoadConstraints,
 } from '@/lib/gym-loads';
 
@@ -54,14 +76,18 @@ interface Props {
   loadConstraints?: GymLoadConstraints | null;
   equipmentOptions?: { id: string; name: string }[];
   selectedEquipmentId?: string | null;
-  onEquipmentChange?: (equipmentId: string | null) => void;
-  embedded?: boolean;
+  onEquipmentSelectionChange?: (equipmentId: string | null) => void;
   onSubmit: (values: {
     weight: number;
     reps: number;
     rir: number | null;
     durationSec: number | null;
     distanceM: number | null;
+    // Machine settings of a cardio set (issue #558, slice 3), null when the
+    // field was left empty and on a strength set.
+    speedKmh: number | null;
+    inclinePct: number | null;
+    resistanceLevel: number | null;
     isWarmup: boolean;
     isDropSet: boolean;
     notes: string | null;
@@ -69,33 +95,32 @@ interface Props {
   }) => Promise<void>;
 }
 
-interface FormState {
+interface FormState extends MachineSettingsInputs {
   weight: number;
   reps: number;
   rir: number | null;
   // Cardio inputs (issue #133), kept as raw strings while typing: duration as
-  // "mm:ss" (or plain minutes) and distance in km. Empty on strength exercises.
+  // "mm:ss" (or plain minutes) and distance in the user's distance unit
+  // (issue #582). Empty on strength exercises.
   durationInput: string;
   distanceInput: string;
+  // The machine settings (issue #558, slice 3) come from MachineSettingsInputs:
+  // speed in the user's unit, incline in percent, resistance level, raw
+  // strings like the two above and all optional.
   isWarmup: boolean;
   isDropSet: boolean;
   notes: string;
 }
 
-const RIR_OPTIONS = [0, 1, 2, 3];
-const AUTOREGULATION_REASON_KEYS: Record<
-  IntraSetRecommendationReason,
-  | 'reasons.hold-load'
-  | 'reasons.adjust-reps'
-  | 'reasons.reduce-load'
-  | 'reasons.increase-load'
-  | 'reasons.bodyweight-adjust-reps'
-> = {
-  'hold-load': 'reasons.hold-load',
-  'adjust-reps': 'reasons.adjust-reps',
-  'reduce-load': 'reasons.reduce-load',
-  'increase-load': 'reasons.increase-load',
-  'bodyweight-adjust-reps': 'reasons.bodyweight-adjust-reps',
+const RIR_OPTIONS = Array.from({ length: 11 }, (_, i) => i / 2);
+
+// Colour band under each effort chip (issue #390), keyed on the stored RIR so
+// RIR 0 and RPE 10 share the same colour.
+const EFFORT_TONE_CLASSES: Record<EffortTone, string> = {
+  max: 'border-b-rose-500',
+  hard: 'border-b-orange-500',
+  moderate: 'border-b-amber-500',
+  easy: 'border-b-emerald-500',
 };
 
 // The validated parse the API returns (issue #210). Re-using the schema's type
@@ -114,15 +139,17 @@ export function SetInput({
   loadConstraints = null,
   equipmentOptions = [],
   selectedEquipmentId,
-  onEquipmentChange,
-  embedded = false,
+  onEquipmentSelectionChange,
   onSubmit,
 }: Props) {
   const t = useTranslations('session.input');
   const autoT = useTranslations('session.autoregulation');
-  const metricT = useTranslations('session.setsList.metrics');
   const common = useTranslations('common');
+  const effortScale = useEffortScale();
   const locale = useLocale();
+  // Cardio distance is typed and shown in the user's unit (issue #582); the
+  // set is stored in meters whatever the unit.
+  const distanceUnit = useDistanceUnit();
   // Pre-fill: last set of this exercise in the current session,
   // otherwise the last performance, otherwise defaults.
   const initial = computeInitial(
@@ -131,8 +158,10 @@ export function SetInput({
     lastPerformance,
     readiness,
     deloadActive,
+    recommendation,
     returnRecommendation,
     loadConstraints,
+    distanceUnit,
   );
   const [form, setForm] = useState<FormState>(initial);
   const [submitting, setSubmitting] = useState(false);
@@ -143,18 +172,18 @@ export function SetInput({
   const [aiText, setAiText] = useState('');
   const [aiParsing, setAiParsing] = useState(false);
   const [aiHint, setAiHint] = useState<string | null>(null);
-  const [gymEquipmentId, setGymEquipmentId] = useState('');
-  const [picker, setPicker] = useState<'weight' | 'reps' | null>(null);
-  const [metrics, setMetrics] = useState<SetTableMetric[]>(['1RM']);
+  // Meters of the last AI-parsed cardio distance: the field shows it rounded
+  // in the user's unit, and logging it untouched stores these exact meters.
+  const [parsedDistanceM, setParsedDistanceM] = useState<number | null>(null);
+  const [localGymEquipmentId, setGymEquipmentId] = useState('');
+  const gymEquipmentId = selectedEquipmentId === undefined ? localGymEquipmentId : selectedEquipmentId ?? '';
+  function changeGymEquipment(next: string) {
+    setGymEquipmentId(next);
+    onEquipmentSelectionChange?.(next || null);
+  }
 
-  useEffect(() => {
-    const syncMetrics = () => setMetrics(loadPreferences().setTableMetrics);
-    syncMetrics();
-    window.addEventListener(PREFERENCES_CHANGED_EVENT, syncMetrics);
-    return () => window.removeEventListener(PREFERENCES_CHANGED_EVENT, syncMetrics);
-  }, []);
-
-  // Re-init when the exercise changes or a set changes.
+  // Re-init when the exercise changes or a set changes. exerciseId is part of
+  // the key because an in-session replace keeps the program row id.
   useEffect(() => {
     setForm(
       computeInitial(
@@ -163,42 +192,32 @@ export function SetInput({
         lastPerformance,
         readiness,
         deloadActive,
+        recommendation,
         returnRecommendation,
         loadConstraints,
+        distanceUnit,
       ),
     );
     setQuickEntry('');
     setAiText('');
     setAiHint(null);
+    setParsedDistanceM(null);
     const recentEquipmentId = existingSets.at(-1)?.gymEquipmentId ?? '';
-    const requestedEquipmentId =
-      selectedEquipmentId !== undefined ? (selectedEquipmentId ?? '') : recentEquipmentId;
     setGymEquipmentId(
-      equipmentOptions.some((equipment) => equipment.id === requestedEquipmentId)
-        ? requestedEquipmentId
+      equipmentOptions.some((equipment) => equipment.id === recentEquipmentId)
+        ? recentEquipmentId
         : '',
     );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [programExercise.id, existingSets.length]);
-
-  useEffect(() => {
-    if (selectedEquipmentId === undefined) return;
-    const next =
-      selectedEquipmentId &&
-      equipmentOptions.some((equipment) => equipment.id === selectedEquipmentId)
-        ? selectedEquipmentId
-        : '';
-    setGymEquipmentId(next);
-  }, [equipmentOptions, selectedEquipmentId]);
+  }, [programExercise.id, programExercise.exerciseId, existingSets.length]);
 
   // A selected machine the gym no longer offers (issue #326: the server dropped
   // it from a saved set and the runner withdrew it) must not be resent.
   useEffect(() => {
     if (gymEquipmentId && !equipmentOptions.some((equipment) => equipment.id === gymEquipmentId)) {
       setGymEquipmentId('');
-      onEquipmentChange?.(null);
     }
-  }, [equipmentOptions, gymEquipmentId, onEquipmentChange]);
+  }, [equipmentOptions, gymEquipmentId]);
 
   const incrementKg = weightIncrement(programExercise.exercise.category);
   // Increment shown in the user's unit (clean plate jumps), applied to the
@@ -209,36 +228,6 @@ export function SetInput({
   // (unchanged behavior); LB shows a rounded conversion.
   const displayWeight =
     unit === 'LB' ? roundWeight(toDisplayWeight(form.weight, unit), 1) : form.weight;
-  const weightPickerOptions = [
-    ...new Set([
-      ...gymWeightOptions(loadConstraints, form.weight).map((weight) =>
-        roundWeight(toDisplayWeight(weight, unit), 2),
-      ),
-      ...(displayWeight > 0 ? [displayWeight] : []),
-    ]),
-  ].sort((a, b) => a - b);
-  const repPickerOptions = [
-    ...new Set([
-      ...Array.from({ length: 30 }, (_, index) => index + 1),
-      ...(form.reps > 0 ? [form.reps] : []),
-    ]),
-  ].sort((a, b) => a - b);
-
-  const recommendationMatchesDraft =
-    recommendation != null &&
-    form.weight === recommendation.weight &&
-    form.reps === recommendation.reps &&
-    form.rir === recommendation.rir;
-
-  function applyRecommendation() {
-    if (!recommendation) return;
-    setForm((current) => ({
-      ...current,
-      weight: recommendation.weight,
-      reps: recommendation.reps,
-      rir: recommendation.rir,
-    }));
-  }
 
   function adjustWeight(delta: number) {
     setForm((f) => ({
@@ -266,7 +255,7 @@ export function SetInput({
       // like the classic weight field.
       weight: fromDisplayWeight(parsed.weight, unit),
       reps: parsed.reps,
-      rir: parsed.rpe !== undefined ? rpeToRir(parsed.rpe) : f.rir,
+      rir: parsed.rpe !== undefined ? rpeToRecordedRir(parsed.rpe) : f.rir,
     }));
   }
 
@@ -288,7 +277,10 @@ export function SetInput({
         body: JSON.stringify({ exerciseId: programExercise.exercise.id, text }),
       });
       if (!res.ok) {
-        setAiHint(t('parseError'));
+        // A provider failure carries a code: say what to fix instead of
+        // blaming the text.
+        const failure = (await res.json().catch(() => ({}))) as AiErrorFields;
+        setAiHint(aiErrorMessage(common, failure) ?? t('parseError'));
         return;
       }
       const data = (await res.json()) as { parsed: ParsedSetFill | null };
@@ -305,11 +297,9 @@ export function SetInput({
         setForm((f) => ({
           ...f,
           durationInput: formatDuration(parsed.durationSec),
-          distanceInput:
-            parsed.distanceM != null && parsed.distanceM > 0
-              ? String(+(parsed.distanceM / 1000).toFixed(2))
-              : '',
+          distanceInput: distanceMToInput(parsed.distanceM, distanceUnit),
         }));
+        setParsedDistanceM(parsed.distanceM ?? null);
       } else {
         if (isCardio) {
           setAiHint(t('parseError'));
@@ -341,12 +331,43 @@ export function SetInput({
   const isCardio = programExercise.exercise.category === 'CARDIO';
   const durationSec = parseDurationToSec(form.durationInput);
   const durationInvalid = form.durationInput.trim() !== '' && durationSec === null;
-  const distanceKm = parseFloat(form.distanceInput);
+  const distanceValue = parseFloat(form.distanceInput);
   const hasDistance = form.distanceInput.trim() !== '';
+  // Typed distance to meters, converted once. A field still showing the value
+  // it was filled from (the previous set, the row's target, an AI parse) keeps
+  // those stored meters, so logging a prefilled distance never drifts.
+  const distanceM =
+    hasDistance && Number.isFinite(distanceValue) && distanceValue > 0
+      ? distanceToM(distanceValue, distanceUnit, [
+          ...existingSets.map((s) => s.distanceM),
+          programExercise.targetDistanceM,
+          parsedDistanceM,
+        ])
+      : null;
   const distanceInvalid =
     hasDistance &&
-    (!Number.isFinite(distanceKm) || distanceKm < 0 || distanceKm * 1000 > MAX_DISTANCE_M);
-  const cardioInvalid = isCardio && (durationSec === null || distanceInvalid);
+    (!Number.isFinite(distanceValue) ||
+      distanceValue < 0 ||
+      (distanceM != null && distanceM > MAX_DISTANCE_M));
+  const distanceUnitText = distanceUnitLabel(distanceUnit, locale);
+  // Machine settings (issue #558, slice 3): three optional fields. A speed
+  // still showing the value it was filled from (the previous set, the row's
+  // target) keeps that stored km/h, like the distance above.
+  const machine = machineInputsToSettings(form, distanceUnit, [
+    ...existingSets.map((s) => s.speedKmh),
+    programExercise.targetSpeedKmh,
+  ]);
+  const machineInvalid = isCardio && machine === undefined;
+  const speedUnitText = speedUnitLabel(distanceUnit, locale);
+  const cardioInvalid = isCardio && (durationSec === null || distanceInvalid || machineInvalid);
+  // Intensity of the row's cardio target (issue #558, slice 2): the RPE and
+  // the heart rate range to hold, shown next to the inputs. The logger has no
+  // field for either, so they are a reminder, not a prefill.
+  const cardioIntensity = isCardio
+    ? formatCardioIntensity(programExercise, {
+        bpm: (value) => common('units.bpm', { value }),
+      })
+    : null;
 
   async function handleValidate() {
     if (cardioInvalid) return;
@@ -358,7 +379,10 @@ export function SetInput({
             reps: 1,
             rir: null,
             durationSec: durationSec!,
-            distanceM: hasDistance && distanceKm > 0 ? Math.round(distanceKm * 1000) : null,
+            distanceM,
+            speedKmh: machine?.speedKmh ?? null,
+            inclinePct: machine?.inclinePct ?? null,
+            resistanceLevel: machine?.resistanceLevel ?? null,
             isWarmup: false,
             isDropSet: false,
             notes: form.notes.trim() || null,
@@ -369,6 +393,9 @@ export function SetInput({
             rir: form.rir,
             durationSec: null,
             distanceM: null,
+            speedKmh: null,
+            inclinePct: null,
+            resistanceLevel: null,
             isWarmup: form.isWarmup,
             isDropSet: form.isDropSet,
             notes: form.notes.trim() || null,
@@ -384,305 +411,9 @@ export function SetInput({
     }
   }
 
-  if (embedded && !isCardio) {
-    return (
-      <div className="space-y-3 px-2 py-2">
-        {equipmentOptions.length > 0 && (
-          <div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-2">
-            <Label htmlFor="gym-equipment" className="text-xs text-muted-foreground">
-              {t('equipment')}
-            </Label>
-            <select
-              id="gym-equipment"
-              value={gymEquipmentId}
-              onChange={(event) => {
-                const next = event.target.value;
-                setGymEquipmentId(next);
-                onEquipmentChange?.(next || null);
-              }}
-              className="h-9 min-w-0 rounded-md border border-input bg-background px-2 text-sm"
-            >
-              <option value="">{t('equipmentNone')}</option>
-              {equipmentOptions.map((equipment) => (
-                <option key={equipment.id} value={equipment.id}>
-                  {equipment.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-
-        <div
-          data-testid="active-set-controls"
-          className="grid grid-cols-[minmax(0,1fr)_minmax(0,0.75fr)_minmax(0,0.7fr)_2.75rem] items-end gap-1.5"
-        >
-          <div className="min-w-0 space-y-1">
-            <Label className="block truncate text-center text-[0.65rem] uppercase tracking-wide text-muted-foreground">
-              {t('load', { unit: unitLabel(unit) })}
-            </Label>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setPicker('weight')}
-              aria-label={t('load', { unit: unitLabel(unit) })}
-              aria-haspopup="dialog"
-              className="h-11 w-full min-w-0 px-1 text-base font-semibold tabular-nums"
-            >
-              {displayWeight}
-            </Button>
-          </div>
-          <div className="min-w-0 space-y-1">
-            <Label className="block truncate text-center text-[0.65rem] uppercase tracking-wide text-muted-foreground">
-              {t('reps')}
-            </Label>
-            <Button
-              type="button"
-              variant="outline"
-              onClick={() => setPicker('reps')}
-              aria-label={t('reps')}
-              aria-haspopup="dialog"
-              className="h-11 w-full min-w-0 px-1 text-base font-semibold tabular-nums"
-            >
-              {form.reps}
-            </Button>
-          </div>
-          <label className="min-w-0 space-y-1">
-            <span className="block truncate text-center text-[0.65rem] uppercase tracking-wide text-muted-foreground">
-              RIR
-            </span>
-            <select
-              aria-label={t('repsInReserve')}
-              value={form.rir ?? ''}
-              onChange={(event) =>
-                setForm((current) => ({
-                  ...current,
-                  rir: event.target.value === '' ? null : Number(event.target.value),
-                }))
-              }
-              className="h-11 w-full min-w-0 rounded-md border border-input bg-background px-0 text-center text-base font-semibold"
-            >
-              <option value="">-</option>
-              {RIR_OPTIONS.map((value) => (
-                <option key={value} value={value}>
-                  {value}
-                </option>
-              ))}
-            </select>
-          </label>
-          <Button
-            type="button"
-            size="icon"
-            onClick={handleValidate}
-            disabled={submitting}
-            aria-label={t('logSet')}
-            className="size-11"
-          >
-            <Check className="size-5" />
-          </Button>
-        </div>
-
-        {metrics.length > 0 && (
-          <div className="flex flex-wrap justify-end gap-x-3 gap-y-1 text-xs tabular-nums text-muted-foreground">
-            {metrics.map((metric) => {
-              const value =
-                metric === 'VOLUME'
-                  ? form.weight * form.reps
-                  : estimateRepMax(form.weight, form.reps, metric === '10RM' ? 10 : 1);
-              const label =
-                metric === '1RM'
-                  ? metricT('oneRmShort')
-                  : metric === '10RM'
-                    ? metricT('tenRmShort')
-                    : metricT('volumeShort');
-              return (
-                <span key={metric} data-testid={'active-set-metric-' + metric}>
-                  {label}{' '}
-                  {value > 0
-                    ? formatWeight(value, unit, {
-                        decimals: 1,
-                        group: false,
-                        locale,
-                        withUnit: false,
-                      })
-                    : '-'}
-                </span>
-              );
-            })}
-          </div>
-        )}
-
-        {recommendation && (
-          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-primary/30 bg-primary/5 px-3 py-2 text-sm">
-            <span className="font-medium">
-              {autoT('nextSet')}:{' '}
-              {unit === 'LB'
-                ? roundWeight(toDisplayWeight(recommendation.weight, unit), 1)
-                : recommendation.weight}{' '}
-              {unitLabel(unit)} × {recommendation.reps} · RIR {recommendation.rir}
-            </span>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              onClick={applyRecommendation}
-              disabled={recommendationMatchesDraft}
-            >
-              {autoT('apply')}
-            </Button>
-            <span className="basis-full text-xs text-muted-foreground">
-              {autoT(AUTOREGULATION_REASON_KEYS[recommendation.reason])}
-            </span>
-          </div>
-        )}
-
-        <details className="rounded-md border border-border bg-muted/10 px-3 py-2">
-          <summary className="cursor-pointer text-sm font-medium">{t('moreOptions')}</summary>
-          <div className="mt-3 space-y-4">
-            <div className="space-y-1">
-              <Label
-                htmlFor="quick-entry"
-                className="text-xs uppercase tracking-wide text-muted-foreground"
-              >
-                {t('quickEntry')}
-              </Label>
-              <Input
-                id="quick-entry"
-                type="text"
-                inputMode="text"
-                autoComplete="off"
-                value={quickEntry}
-                onChange={(event) => handleQuickEntry(event.target.value)}
-                placeholder={t('quickEntryExample', { unit: unitLabel(unit) })}
-                aria-invalid={quickEntryInvalid}
-              />
-              {quickEntryInvalid && (
-                <p className="text-xs text-muted-foreground">{t('quickEntryError')}</p>
-              )}
-            </div>
-
-            <div className="space-y-1">
-              <Label
-                htmlFor="ai-parse"
-                className="text-xs uppercase tracking-wide text-muted-foreground"
-              >
-                {t('describe')}
-              </Label>
-              <div className="flex items-center gap-2">
-                <Input
-                  id="ai-parse"
-                  type="text"
-                  inputMode="text"
-                  autoComplete="off"
-                  value={aiText}
-                  onChange={(event) => {
-                    setAiText(event.target.value);
-                    if (aiHint) setAiHint(null);
-                  }}
-                  placeholder={t('strengthExample')}
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={handleAiParse}
-                  disabled={aiParsing || aiText.trim() === ''}
-                  className="shrink-0"
-                >
-                  {aiParsing ? t('parsing') : t('parse')}
-                </Button>
-              </div>
-              {aiHint ? (
-                <p className="text-xs text-muted-foreground">{aiHint}</p>
-              ) : (
-                <p className="text-xs text-muted-foreground">{t('parseHelp')}</p>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-1">
-                <WarmupCalculator
-                  weightKg={form.weight}
-                  unit={unit}
-                  barWeightsKg={loadConstraints?.barWeights}
-                />
-                <PlateCalculator
-                  weightKg={form.weight}
-                  unit={unit}
-                  barWeightsKg={loadConstraints?.barWeights}
-                  plateWeightsKg={loadConstraints?.plateWeights}
-                />
-              </div>
-              <div className="flex flex-wrap items-center gap-4 text-sm">
-                <label className="flex cursor-pointer items-center gap-2">
-                  <Switch
-                    checked={form.isDropSet}
-                    disabled={
-                      returnRecommendation != null && returnRecommendation.mode !== 'normal'
-                    }
-                    onCheckedChange={(value) =>
-                      setForm((current) => ({ ...current, isDropSet: value }))
-                    }
-                  />
-                  <span>{t('dropSet')}</span>
-                </label>
-                <label className="flex cursor-pointer items-center gap-2">
-                  <Switch
-                    checked={form.isWarmup}
-                    onCheckedChange={(value) =>
-                      setForm((current) => ({ ...current, isWarmup: value }))
-                    }
-                  />
-                  <span>{t('warmup')}</span>
-                </label>
-              </div>
-            </div>
-
-            <div className="space-y-2">
-              <Label
-                htmlFor="set-notes"
-                className="text-xs uppercase tracking-wide text-muted-foreground"
-              >
-                {t('note')}
-              </Label>
-              <Textarea
-                id="set-notes"
-                rows={2}
-                value={form.notes}
-                onChange={(event) =>
-                  setForm((current) => ({ ...current, notes: event.target.value }))
-                }
-                placeholder={t('notePlaceholder')}
-              />
-            </div>
-          </div>
-        </details>
-
-        <SetValuePicker
-          open={picker != null}
-          kind={picker ?? 'weight'}
-          value={picker === 'reps' ? form.reps : displayWeight}
-          options={picker === 'reps' ? repPickerOptions : weightPickerOptions}
-          unit={unit}
-          loadConstraints={loadConstraints}
-          onClose={() => setPicker(null)}
-          onChoose={(value) => {
-            setForm((current) => ({
-              ...current,
-              ...(picker === 'reps'
-                ? { reps: Math.max(1, Math.round(value)) }
-                : { weight: fromDisplayWeight(value, unit) }),
-            }));
-            setPicker(null);
-          }}
-        />
-      </div>
-    );
-  }
-
   return (
-    <Card className={embedded ? 'rounded-none border-0 shadow-none' : undefined}>
-      <CardContent
-        className={embedded ? 'flex flex-col gap-4 px-3 pb-3 pt-2' : 'flex flex-col gap-4 pt-6'}
-      >
+    <Card data-testid="full-set-input">
+      <CardContent className="flex flex-col gap-4 pt-6">
         {recommendation && !isCardio && (
           <div className="rounded-md border border-primary/30 bg-primary/5 p-3">
             <p className="text-xs font-medium uppercase text-muted-foreground">
@@ -692,21 +423,11 @@ export function SetInput({
               {unit === 'LB'
                 ? roundWeight(toDisplayWeight(recommendation.weight, unit), 1)
                 : recommendation.weight}{' '}
-              {unitLabel(unit)} × {recommendation.reps} · RIR {recommendation.rir}
+              {unitLabel(unit)} × {recommendation.reps} · {formatEffort(effortScale, recommendation.rir)}
             </p>
             <p className="text-xs text-muted-foreground">
-              {autoT(`reasons.${recommendation.reason}`)}
+              {autoT(`reasons.${recommendation.reason}`, { scale: effortScale })}
             </p>
-            <Button
-              type="button"
-              variant="secondary"
-              size="sm"
-              className="mt-2"
-              onClick={applyRecommendation}
-              disabled={recommendationMatchesDraft}
-            >
-              {autoT('apply')}
-            </Button>
           </div>
         )}
         {/* Opt-in AI free-text parse (issue #210): fills the form below from a
@@ -759,11 +480,7 @@ export function SetInput({
             <select
               id="gym-equipment"
               value={gymEquipmentId}
-              onChange={(event) => {
-                const next = event.target.value;
-                setGymEquipmentId(next);
-                onEquipmentChange?.(next || null);
-              }}
+              onChange={(event) => changeGymEquipment(event.target.value)}
               className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm"
             >
               <option value="">{t('equipmentNone')}</option>
@@ -778,6 +495,11 @@ export function SetInput({
 
         {isCardio ? (
           <>
+            {cardioIntensity && (
+              <p className="text-sm text-muted-foreground" data-testid="cardio-intensity-target">
+                {t('cardioIntensity', { target: cardioIntensity })}
+              </p>
+            )}
             {/* Duration (required) */}
             <div className="space-y-1">
               <Label
@@ -789,7 +511,7 @@ export function SetInput({
               <Input
                 id="cardio-duration"
                 type="text"
-                inputMode="numeric"
+                inputMode="decimal"
                 autoComplete="off"
                 value={form.durationInput}
                 onChange={(e) => setForm((f) => ({ ...f, durationInput: e.target.value }))}
@@ -808,7 +530,7 @@ export function SetInput({
                 htmlFor="cardio-distance"
                 className="text-xs uppercase tracking-wide text-muted-foreground"
               >
-                {t('distance')}
+                {t('distance', { unit: distanceUnitText })}
               </Label>
               <Input
                 id="cardio-distance"
@@ -823,7 +545,87 @@ export function SetInput({
                 className="h-14 text-center text-2xl font-semibold"
               />
               {distanceInvalid && (
-                <p className="text-xs text-muted-foreground">{t('distanceError')}</p>
+                <p className="text-xs text-muted-foreground">
+                  {t('distanceError', {
+                    max: String(maxTargetDistance(distanceUnit)),
+                    unit: distanceUnitText,
+                  })}
+                </p>
+              )}
+            </div>
+
+            {/* Machine settings (optional): speed, incline, resistance level */}
+            <div className="space-y-1">
+              <div className="grid grid-cols-3 gap-2">
+                <div className="space-y-1">
+                  <Label
+                    htmlFor="cardio-speed"
+                    className="text-xs uppercase tracking-wide text-muted-foreground"
+                  >
+                    {t('machineSpeed', { unit: speedUnitText })}
+                  </Label>
+                  <Input
+                    id="cardio-speed"
+                    type="text"
+                    inputMode="decimal"
+                    autoComplete="off"
+                    value={form.speedInput}
+                    onChange={(e) => setForm((f) => ({ ...f, speedInput: e.target.value }))}
+                    aria-invalid={machineInvalid}
+                    aria-describedby={machineInvalid ? 'cardio-machine-error' : undefined}
+                    className="h-11 text-center text-lg font-semibold"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label
+                    htmlFor="cardio-incline"
+                    className="text-xs uppercase tracking-wide text-muted-foreground"
+                  >
+                    {t('machineIncline')}
+                  </Label>
+                  <Input
+                    id="cardio-incline"
+                    type="text"
+                    inputMode="text"
+                    autoComplete="off"
+                    value={form.inclineInput}
+                    onChange={(e) => setForm((f) => ({ ...f, inclineInput: e.target.value }))}
+                    aria-invalid={machineInvalid}
+                    aria-describedby={machineInvalid ? 'cardio-machine-error' : undefined}
+                    className="h-11 text-center text-lg font-semibold"
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label
+                    htmlFor="cardio-resistance"
+                    className="text-xs uppercase tracking-wide text-muted-foreground"
+                  >
+                    {t('machineResistance')}
+                  </Label>
+                  <Input
+                    id="cardio-resistance"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="off"
+                    value={form.resistanceInput}
+                    onChange={(e) => setForm((f) => ({ ...f, resistanceInput: e.target.value }))}
+                    aria-invalid={machineInvalid}
+                    aria-describedby={machineInvalid ? 'cardio-machine-error' : undefined}
+                    className="h-11 text-center text-lg font-semibold"
+                  />
+                </div>
+              </div>
+              {machineInvalid && (
+                <p id="cardio-machine-error" className="text-xs text-muted-foreground">
+                  {t('machineError', {
+                    maxSpeed: String(maxMachineSpeed(distanceUnit)),
+                    unit: speedUnitText,
+                    minIncline: String(MACHINE_INCLINE_PCT_MIN),
+                    maxIncline: String(MACHINE_INCLINE_PCT_MAX),
+                    minLevel: String(MACHINE_RESISTANCE_MIN),
+                    maxLevel: String(MACHINE_RESISTANCE_MAX),
+                  })}
+                </p>
               )}
             </div>
           </>
@@ -883,16 +685,20 @@ export function SetInput({
                 >
                   <Minus className="size-5" />
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setPicker('weight')}
+                <Input
                   aria-label={t('load', { unit: unitLabel(unit) })}
-                  aria-haspopup="dialog"
-                  className="h-14 flex-1 text-center text-2xl font-semibold tabular-nums"
-                >
-                  {displayWeight}
-                </Button>
+                  type="number"
+                  inputMode="decimal"
+                  step="0.1"
+                  value={displayWeight}
+                  onChange={(e) =>
+                    setForm((f) => ({
+                      ...f,
+                      weight: fromDisplayWeight(parseFloat(e.target.value) || 0, unit),
+                    }))
+                  }
+                  className="h-14 text-center text-2xl font-semibold"
+                />
                 <Button
                   type="button"
                   variant="outline"
@@ -918,91 +724,60 @@ export function SetInput({
                   size="icon"
                   onClick={() => adjustReps(-1)}
                   className="min-h-tap min-w-tap"
-                  aria-label="-1 rep"
+                  aria-label={t('decreaseReps')}
                 >
                   <Minus className="size-5" />
                 </Button>
-                <Button
-                  type="button"
-                  variant="outline"
-                  onClick={() => setPicker('reps')}
+                <Input
                   aria-label={t('reps')}
-                  aria-haspopup="dialog"
-                  className="h-14 flex-1 text-center text-2xl font-semibold tabular-nums"
-                >
-                  {form.reps}
-                </Button>
+                  type="number"
+                  inputMode="numeric"
+                  value={form.reps}
+                  onChange={(e) =>
+                    setForm((f) => ({ ...f, reps: parseInt(e.target.value, 10) || 0 }))
+                  }
+                  className="h-14 text-center text-2xl font-semibold"
+                />
                 <Button
                   type="button"
                   variant="outline"
                   size="icon"
                   onClick={() => adjustReps(1)}
                   className="min-h-tap min-w-tap"
-                  aria-label="+1 rep"
+                  aria-label={t('increaseReps')}
                 >
                   <Plus className="size-5" />
                 </Button>
               </div>
             </div>
 
-            {metrics.length > 0 && (
-              <div
-                className={metrics.length > 1 ? 'grid grid-cols-2 gap-2' : 'grid grid-cols-1 gap-2'}
-              >
-                {metrics.map((metric) => {
-                  const value =
-                    metric === 'VOLUME'
-                      ? form.weight * form.reps
-                      : estimateRepMax(form.weight, form.reps, metric === '10RM' ? 10 : 1);
-                  const label =
-                    metric === '1RM'
-                      ? metricT('oneRmShort')
-                      : metric === '10RM'
-                        ? metricT('tenRmShort')
-                        : metricT('volumeShort');
-                  return (
-                    <div
-                      key={metric}
-                      data-testid={'active-set-metric-' + metric}
-                      className="rounded-md border border-border bg-muted/20 px-3 py-2"
-                    >
-                      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">
-                        {label}
-                      </p>
-                      <p className="mt-0.5 text-lg font-semibold tabular-nums">
-                        {value > 0
-                          ? formatWeight(value, unit, {
-                              decimals: 1,
-                              group: false,
-                              locale,
-                              withUnit: false,
-                            })
-                          : '-'}
-                      </p>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* RIR */}
+            {/* Effort: RIR or RPE chips (issue #390). The form always holds
+                the RIR; the scale only changes the number on each chip. */}
             <div className="space-y-2">
               <Label className="text-xs uppercase tracking-wide text-muted-foreground">
-                {t('repsInReserve')}
+                {effortScale === 'RPE' ? t('perceivedExertion') : t('repsInReserve')}
               </Label>
-              <div className="grid grid-cols-4 gap-2">
-                {RIR_OPTIONS.map((opt) => (
+              <div className="grid grid-cols-4 gap-2" data-testid="effort-chips">
+                {effortOptions(effortScale, RIR_OPTIONS).map((opt) => (
                   <Button
                     key={opt}
                     type="button"
                     variant={form.rir === opt ? 'default' : 'outline'}
+                    aria-pressed={form.rir === opt}
+                    title={t('effortLevel', { rir: opt })}
+                    aria-label={`${formatEffort(effortScale, opt)}: ${t('effortLevel', { rir: opt })}`}
                     onClick={() => setForm((f) => ({ ...f, rir: opt }))}
-                    className="min-h-tap text-lg font-semibold"
+                    className={`min-h-tap border-b-4 text-lg font-semibold ${EFFORT_TONE_CLASSES[effortTone(opt)]}`}
                   >
-                    {opt}
+                    {effortValue(effortScale, opt)}
                   </Button>
                 ))}
               </div>
+              {form.rir != null && (
+                <p data-testid="effort-level-label" className="text-xs text-muted-foreground">
+                  {formatEffort(effortScale, form.rir)}: {t('effortLevel', { rir: form.rir })}
+                </p>
+              )}
             </div>
 
             {/* Toggles */}
@@ -1053,26 +828,6 @@ export function SetInput({
           <span className="ml-2">{submitting ? common('actions.saving') : t('logSet')}</span>
         </Button>
       </CardContent>
-      {!isCardio && (
-        <SetValuePicker
-          open={picker != null}
-          kind={picker ?? 'weight'}
-          value={picker === 'reps' ? form.reps : displayWeight}
-          options={picker === 'reps' ? repPickerOptions : weightPickerOptions}
-          unit={unit}
-          loadConstraints={loadConstraints}
-          onClose={() => setPicker(null)}
-          onChoose={(value) => {
-            setForm((current) => ({
-              ...current,
-              ...(picker === 'reps'
-                ? { reps: Math.max(1, Math.round(value)) }
-                : { weight: fromDisplayWeight(value, unit) }),
-            }));
-            setPicker(null);
-          }}
-        />
-      )}
     </Card>
   );
 }
@@ -1083,23 +838,35 @@ function computeInitial(
   lastPerf: SerializedLastPerformance | undefined,
   readiness: ReadinessSignal | null,
   deloadActive: boolean,
+  recommendation: IntraSetRecommendation | null = null,
   returnRecommendation: ReturnRecommendation | null = null,
   loadConstraints: GymLoadConstraints | null = null,
+  distanceUnit: DistanceUnit = 'km',
 ): FormState {
   // Cardio exercises (issue #133): prefill the duration/distance from the
-  // last cardio set of this session, otherwise leave the inputs empty. The
-  // weight/reps machinery below is strength-only.
+  // last cardio set of this session, otherwise from the workout row's cardio
+  // target (issue #558) the way strength inputs start from their targets,
+  // otherwise leave the inputs empty. The weight/reps machinery below is
+  // strength-only. The machine settings (slice 3) follow the same order: the
+  // last cardio set of the session, else the row's target, else empty.
   if (pe.exercise.category === 'CARDIO') {
     const lastCardio = existingSets.filter((s) => s.durationSec != null).at(-1);
+    const fromTarget = cardioTargetLoggerInputs(pe, distanceUnit);
+    const machineInputs = lastCardio
+      ? machineSettingsToInputs(lastCardio, distanceUnit)
+      : cardioTargetMachineInputs(pe, distanceUnit);
     return {
       weight: 0,
       reps: 1,
       rir: null,
-      durationInput: lastCardio?.durationSec != null ? formatDuration(lastCardio.durationSec) : '',
-      distanceInput:
-        lastCardio?.distanceM != null && lastCardio.distanceM > 0
-          ? String(+(lastCardio.distanceM / 1000).toFixed(2))
-          : '',
+      durationInput:
+        lastCardio?.durationSec != null
+          ? formatDuration(lastCardio.durationSec)
+          : fromTarget.durationInput,
+      distanceInput: lastCardio
+        ? distanceMToInput(lastCardio.distanceM, distanceUnit)
+        : fromTarget.distanceInput,
+      ...machineInputs,
       isWarmup: false,
       isDropSet: false,
       notes: '',
@@ -1111,11 +878,12 @@ function computeInitial(
   const lastInSession = existingSets.filter((s) => !s.isWarmup).at(-1);
   if (lastInSession) {
     return {
-      weight: lastInSession.weight,
-      reps: lastInSession.reps,
-      rir: lastInSession.rir,
+      weight: recommendation?.weight ?? lastInSession.weight,
+      reps: recommendation?.reps ?? lastInSession.reps,
+      rir: recommendation?.rir ?? lastInSession.rir,
       durationInput: '',
       distanceInput: '',
+      ...EMPTY_MACHINE_INPUTS,
       isWarmup: false,
       isDropSet: false,
       notes: '',
@@ -1150,6 +918,7 @@ function computeInitial(
       rir: pe.targetRIR,
       durationInput: '',
       distanceInput: '',
+      ...EMPTY_MACHINE_INPUTS,
       isWarmup: false,
       isDropSet: false,
       notes: '',
@@ -1175,6 +944,7 @@ function computeInitial(
       rir: pe.targetRIR,
       durationInput: '',
       distanceInput: '',
+      ...EMPTY_MACHINE_INPUTS,
       isWarmup: false,
       isDropSet: false,
       notes: '',
@@ -1188,6 +958,7 @@ function computeInitial(
     rir: pe.targetRIR,
     durationInput: '',
     distanceInput: '',
+    ...EMPTY_MACHINE_INPUTS,
     isWarmup: false,
     isDropSet: false,
     notes: '',

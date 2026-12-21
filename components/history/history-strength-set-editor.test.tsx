@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { HistoryStrengthSetEditor } from './history-strength-set-editor';
@@ -67,7 +68,7 @@ describe('HistoryStrengthSetEditor', () => {
     expect(fetchMock).toHaveBeenCalledWith('/api/sets/set-1', {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ weight: 25, reps: 8, rir: 1 }),
+      body: JSON.stringify({ weight: 25, reps: 8, rir: 1, amend: true }),
     });
     const body = JSON.parse(fetchMock.mock.calls[0]![1].body as string);
     expect(body).not.toHaveProperty('gymEquipmentId');

@@ -11,12 +11,17 @@ import {
 } from '@/components/coach/coach-client';
 import { CoachContextCard } from '@/components/coach/coach-context-card';
 import { CoachNoteCard } from '@/components/coach/coach-note-card';
+import { EffortScaleProvider } from '@/components/shared/effort-scale-provider';
+import { DistanceUnitProvider } from '@/components/shared/distance-unit-provider';
+import { cardioDistanceUnit } from '@/lib/cardio';
+import { coachCardioTarget, isCardioExercise } from '@/lib/cardio-target';
+import { GENERATED_CARDIO_FIELD, readCardioPrescription } from '@/lib/schemas/cardio-target';
 
 export default async function CoachPage() {
   const t = await getTranslations('coach');
   const auth = await requireSession();
 
-  const [history, activeProgram, coachPayload] = await Promise.all([
+  const [history, activeProgram, coachPayload, user] = await Promise.all([
     db.coachSession.findMany({
       where: { userId: auth.userId },
       orderBy: { createdAt: 'desc' },
@@ -36,7 +41,7 @@ export default async function CoachPage() {
         workouts: {
           include: {
             exercises: {
-              include: { exercise: { select: { name: true } } },
+              include: { exercise: { select: { name: true, category: true } } },
             },
           },
         },
@@ -45,6 +50,12 @@ export default async function CoachPage() {
     // "What your coach sees" (issue #154): the SAME builder the debrief and
     // chat routes use, so the card cannot drift from the payload the AI gets.
     buildCoachPayload(auth.userId),
+    // The adjustments editor follows the user's effort scale (issue #390).
+    // ...and, for a cardio exercise, their distance unit (issue #558).
+    db.user.findUnique({
+      where: { id: auth.userId },
+      select: { effortScale: true, unit: true, distanceUnit: true },
+    }),
   ]);
 
   const coachContext = summarizeCoachPayload(coachPayload);
@@ -63,6 +74,11 @@ export default async function CoachPage() {
           targetSets: pe.targetSets,
           targetRIR: pe.targetRIR,
           restSec: pe.restSec,
+          // A cardio exercise is adjusted in cardio terms (issue #558): its
+          // current target, as the coach read it in the payload.
+          cardio: isCardioExercise(pe.exercise)
+            ? readCardioPrescription(coachCardioTarget(pe.exercise, pe), GENERATED_CARDIO_FIELD)
+            : null,
         };
       }
     }
@@ -98,13 +114,17 @@ export default async function CoachPage() {
 
         <CoachNoteCard initialNote={coachPayload.userProfile.coachNote} />
 
-        <CoachClient
-          initialHistory={initialHistory}
-          hasApiKey={hasApiKey}
-          providerLabel={provider.label}
-          apiKeyEnvVar={provider.apiKeyEnvVar}
-          programDefaults={programDefaults}
-        />
+        <EffortScaleProvider scale={user?.effortScale ?? 'RIR'}>
+          <DistanceUnitProvider unit={cardioDistanceUnit(user)}>
+            <CoachClient
+              initialHistory={initialHistory}
+              hasApiKey={hasApiKey}
+              providerLabel={provider.label}
+              apiKeyEnvVar={provider.apiKeyEnvVar}
+              programDefaults={programDefaults}
+            />
+          </DistanceUnitProvider>
+        </EffortScaleProvider>
       </div>
     </main>
   );

@@ -2,20 +2,28 @@
 // did not support Next 15). Same NetworkFirst/CacheFirst strategy as before;
 // the workbox-level options (runtimeCaching, buildExcludes, skipWaiting) now
 // live under workboxOptions.
+const {
+  isCacheablePage,
+  PUBLIC_PRECACHE_EXCLUDES,
+  EXERCISE_MEDIA_CACHE,
+} = require('./lib/pwa-runtime-caching.cjs');
 const withPWA = require('@ducanh2912/next-pwa').default({
   dest: 'public',
   register: true,
   // Disabled in dev to avoid aggressive caching during hot-reload.
   disable: process.env.NODE_ENV === 'development',
+  // Exercise images (about 10.9 MB) are cached when viewed, not at install.
+  publicExcludes: PUBLIC_PRECACHE_EXCLUDES,
   workboxOptions: {
     skipWaiting: true,
+    clientsClaim: true,
     // Do not pre-cache API routes: too volatile and auth-dependent.
     exclude: [/middleware-manifest\.json$/, /app-build-manifest\.json$/],
     runtimeCaching: [
       {
         // App pages: NetworkFirst, fall back to cache when offline.
-        urlPattern: ({ request, url }) =>
-          request.mode === 'navigate' && !url.pathname.startsWith('/api/'),
+        // Not the login and signup pages (lib/pwa-runtime-caching.cjs).
+        urlPattern: isCacheablePage,
         handler: 'NetworkFirst',
         options: {
           cacheName: 'pages',
@@ -34,6 +42,8 @@ const withPWA = require('@ducanh2912/next-pwa').default({
           expiration: { maxEntries: 100, maxAgeSeconds: 24 * 60 * 60 },
         },
       },
+      // Exercise images: CacheFirst once viewed (lib/pwa-runtime-caching.cjs).
+      EXERCISE_MEDIA_CACHE,
       {
         // Static assets: CacheFirst (long-lived).
         urlPattern: ({ url }) =>
@@ -49,11 +59,13 @@ const withPWA = require('@ducanh2912/next-pwa').default({
   },
 });
 const withNextIntl = require('next-intl/plugin')('./i18n/request.ts');
+const { headers } = require('./lib/security-headers.cjs');
 
 /** @type {import('next').NextConfig} */
 const nextConfig = {
   output: 'standalone',
   reactStrictMode: true,
+  headers,
 };
 
 module.exports = withPWA(withNextIntl(nextConfig));

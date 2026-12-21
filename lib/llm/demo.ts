@@ -3,14 +3,16 @@ import {
   type LlmCompletionResult,
   type LlmProvider,
 } from './types';
+import { demoTodayWorkout } from './demo-today-workout';
 
 // ============================================================
 // Demo provider (LLM_PROVIDER=demo)
 // ============================================================
 // Returns canned but realistic responses so the AI screens (weekly debrief,
 // chat coach, program generation) can be tried, screenshotted and recorded
-// without any API key or cost. Picks the response from markers in the system
-// prompt. Handy for contributors who want to see the UI before wiring a key.
+// without any API key or cost. Picks the response from the request's task
+// marker when it carries one, otherwise from markers in the system prompt.
+// Handy for contributors who want to see the UI before wiring a key.
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -117,6 +119,10 @@ const DEMO_PROGRAM = {
         { name: 'Lat pulldown (wide grip)', muscleGroup: 'BACK_WIDTH', category: 'COMPOUND', targetSets: 3, targetRepsMin: 10, targetRepsMax: 12, targetRIR: 1, restSec: 90 },
         { name: 'Machine rear delt fly', muscleGroup: 'SHOULDERS_REAR', category: 'ISOLATION', targetSets: 3, targetRepsMin: 12, targetRepsMax: 20, targetRIR: 1, restSec: 60 },
         { name: 'EZ-bar curl', muscleGroup: 'BICEPS', category: 'ISOLATION', targetSets: 3, targetRepsMin: 8, targetRepsMax: 12, targetRIR: 2, restSec: 75 },
+        // Cardio is prescribed in cardio terms (issue #558): a duration, then
+        // what fits the machine. Sets, reps, RIR and rest are the placeholders
+        // every cardio row carries.
+        { name: 'Rowing machine', muscleGroup: 'OTHER', category: 'CARDIO', equipmentType: 'CARDIO', targetSets: 1, targetRepsMin: 1, targetRepsMax: 1, targetRIR: 0, restSec: 60, targetDurationMin: 10, targetDistanceKm: 2, targetResistanceLevel: 5, targetRpe: 6, notes: 'Steady finisher: legs, hips, then arms.' },
       ],
     },
     {
@@ -128,6 +134,7 @@ const DEMO_PROGRAM = {
         { name: 'Leg extension', muscleGroup: 'QUADS', category: 'ISOLATION', targetSets: 3, targetRepsMin: 12, targetRepsMax: 15, targetRIR: 1, restSec: 75 },
         { name: 'Seated leg curl', muscleGroup: 'HAMSTRINGS', category: 'ISOLATION', targetSets: 3, targetRepsMin: 10, targetRepsMax: 15, targetRIR: 1, restSec: 75 },
         { name: 'Standing calf raise (or machine)', muscleGroup: 'CALVES', category: 'ISOLATION', targetSets: 4, targetRepsMin: 10, targetRepsMax: 15, targetRIR: 1, restSec: 60 },
+        { name: 'Running', muscleGroup: 'OTHER', category: 'CARDIO', equipmentType: 'CARDIO', targetSets: 1, targetRepsMin: 1, targetRepsMax: 1, targetRIR: 0, restSec: 60, targetDurationMin: 15, targetSpeedKmh: 8, targetInclinePct: 1, targetRpe: 4, notes: 'Easy treadmill cooldown, conversational pace.' },
       ],
     },
   ],
@@ -180,6 +187,16 @@ function lastUserText(req: LlmCompletionRequest): string {
   return '';
 }
 
+// The canned answer of one request. A call that names its task (issue #611)
+// is routed on that marker first, so rewording its system prompt cannot send
+// it to another canned answer; the others still go by their prompt.
+export function demoAnswer(req: LlmCompletionRequest): string {
+  const userText = lastUserText(req);
+  // "Plan today for me" (issue #539): a draft built from the context sent.
+  if (req.task === 'today-workout') return demoTodayWorkout(userText);
+  return cannedResponse(req.system, userText);
+}
+
 export class DemoProvider implements LlmProvider {
   readonly id = 'demo' as const;
   readonly label = 'Demo';
@@ -192,11 +209,11 @@ export class DemoProvider implements LlmProvider {
 
   async complete(req: LlmCompletionRequest): Promise<LlmCompletionResult> {
     await delay(500);
-    return { text: cannedResponse(req.system, lastUserText(req)), modelUsed: 'demo' };
+    return { text: demoAnswer(req), modelUsed: 'demo' };
   }
 
   async *stream(req: LlmCompletionRequest): AsyncIterable<string> {
-    const text = cannedResponse(req.system, lastUserText(req));
+    const text = demoAnswer(req);
     for (const token of text.split(/(\s+)/)) {
       await delay(22);
       yield token;

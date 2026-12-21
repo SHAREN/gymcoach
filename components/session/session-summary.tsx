@@ -13,8 +13,10 @@ import { toast } from 'sonner';
 import type { PendingSet } from '@/lib/indexeddb';
 import { formatWeight } from '@/lib/units';
 import { detectPRs, type PRType } from '@/lib/records';
-import { formatCardioSet, formatPace, formatSpeed } from '@/lib/cardio';
+import { formatCardioSet, formatPace, formatSpeed, type DistanceUnit } from '@/lib/cardio';
+import { useDistanceUnit } from '@/components/shared/distance-unit-provider';
 import { useExerciseName } from '@/components/shared/use-exercise-name';
+import { blockIndexByRow, occurrenceCounts, rowBlockKey, setBlockKey } from '@/lib/exercise-blocks';
 
 // Prior (previous-session) non-warmup sets per exerciseId, used as the PR
 // baseline. Same source as the in-session badge (getLastPerformances): a PR
@@ -105,6 +107,7 @@ export function SessionSummary({
 }: Props) {
   const t = useTranslations('session.summary');
   const locale = useLocale();
+  const distanceUnit = useDistanceUnit();
   const exerciseName = useExerciseName();
   const [notes, setNotes] = useState(session.notes ?? '');
 
@@ -120,8 +123,13 @@ export function SessionSummary({
     0,
   );
 
+  // Per block (issue #429): a deliberately repeated exercise (5/3/1 BBB)
+  // shows each row with its own sets; otherwise the key is the exerciseId.
+  const rowBlocks = blockIndexByRow(programExercises);
+  const occurrences = occurrenceCounts(programExercises);
   const exerciseStats = programExercises.map((pe) => {
-    const exoSets = sets.filter((s) => s.exerciseId === pe.exerciseId && !s.isWarmup);
+    const key = rowBlockKey(pe, rowBlocks);
+    const exoSets = sets.filter((s) => setBlockKey(s, occurrences) === key && !s.isWarmup);
     const targetSets = pe.targetSets;
     const isCardio = pe.exercise.category === 'CARDIO';
     return {
@@ -137,7 +145,7 @@ export function SessionSummary({
           ? cardioRecap(
               exoSets.reduce((acc, s) => acc + (s.durationSec ?? 0), 0),
               exoSets.reduce((acc, s) => acc + (s.distanceM ?? 0), 0),
-              unit,
+              distanceUnit,
             )
           : null,
       complete: exoSets.length >= targetSets,
@@ -281,11 +289,12 @@ export function SessionSummary({
   );
 }
 
-// Cardio recap line for a session's totals: "30:00 · 5 km · 6:00 /km · 10 km/h".
+// Cardio recap line for a session's totals: "30:00 · 5 km · 6:00 /km · 10 km/h",
+// in the user's distance unit (issue #582).
 // Pace and speed (issue #177) are appended only when the session covered a
 // distance; a duration-only cardio session shows just the duration.
-function cardioRecap(durationSec: number, distanceM: number, unit: WeightUnit): string {
-  const base = formatCardioSet(durationSec, distanceM);
+function cardioRecap(durationSec: number, distanceM: number, unit: DistanceUnit): string {
+  const base = formatCardioSet(durationSec, distanceM, unit);
   const pace = formatPace(durationSec, distanceM, unit);
   const speed = formatSpeed(durationSec, distanceM, unit);
   return [base, pace, speed].filter(Boolean).join(' · ');

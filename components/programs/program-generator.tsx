@@ -6,6 +6,19 @@ import { useTranslations } from 'next-intl';
 import { Loader2, Sparkles, Trash2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 import type { GeneratedProgram } from '@/lib/schemas/program-generation';
+import {
+  isGeneratedCardio,
+  type ProgramAdjustment,
+} from '@/lib/schemas/program-generation-normalize';
+import {
+  CARDIO_PRESCRIPTION_KEYS,
+  GENERATED_CARDIO_FIELD,
+  readCardioPrescription,
+  type CardioPrescription,
+} from '@/lib/schemas/cardio-target';
+import { CardioPrescriptionFields } from '@/components/shared/cardio-prescription-fields';
+import { PROGRAM_GOAL_MAX_LENGTH, PROGRAM_GOAL_MIN_LENGTH } from '@/lib/schemas/program-goal';
+import { aiErrorMessage, type AiErrorFields } from '@/lib/ai-error-message';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
@@ -20,19 +33,35 @@ import {
   SelectValue,
 } from '@/components/ui/select';
 import { muscleGroupMessageKeys } from '@/i18n/enum-keys';
+import { useEffortScale } from '@/components/shared/effort-scale-provider';
+import { useAdjustmentFieldLabels } from '@/components/programs/use-adjustment-field-labels';
+import { EffortInput } from '@/components/shared/effort-input';
 
 type Draft = GeneratedProgram;
+
+// A value the server moved into range (issue #601), with the names it had in
+// the draft as generated, so later edits do not change what the list says.
+interface ShownAdjustment extends ProgramAdjustment {
+  workoutName: string;
+  exerciseName: string;
+}
 
 export function ProgramGenerator() {
   const t = useTranslations('programs');
   const common = useTranslations('common');
   const exerciseT = useTranslations('exercises');
   const router = useRouter();
+  // The effort target is shown and typed on the user's scale and kept in the
+  // draft as the stored RIR (issue #390).
+  const effortScale = useEffortScale();
   const [goal, setGoal] = useState('');
   const [generating, setGenerating] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [adjustments, setAdjustments] = useState<ShownAdjustment[]>([]);
+
+  const fieldLabel = useAdjustmentFieldLabels();
 
   async function generate() {
     setGenerating(true);
@@ -44,11 +73,22 @@ export function ProgramGenerator() {
         body: JSON.stringify({ goal }),
       });
       if (!res.ok) {
-        const j = (await res.json().catch(() => ({}))) as { error?: string };
-        throw new Error(j.error ?? `Error ${res.status}`);
+        const j = (await res.json().catch(() => ({}))) as { error?: string } & AiErrorFields;
+        // A provider failure carries a stable code: show its translation.
+        throw new Error(aiErrorMessage(common, j) ?? j.error ?? `Error ${res.status}`);
       }
-      const j = (await res.json()) as { program: Draft };
+      const j = (await res.json()) as { program: Draft; adjustments?: ProgramAdjustment[] };
       setDraft(j.program);
+      setAdjustments(
+        (j.adjustments ?? []).map((a) => {
+          const workout = j.program.workouts[a.workoutIndex];
+          return {
+            ...a,
+            workoutName: workout?.name ?? '',
+            exerciseName: workout?.exercises[a.exerciseIndex]?.name ?? '',
+          };
+        }),
+      );
     } catch (e) {
       setError(e instanceof Error ? e.message : t('generator.generationError'));
     } finally {
@@ -140,13 +180,14 @@ export function ProgramGenerator() {
             value={goal}
             onChange={(e) => setGoal(e.target.value)}
             rows={4}
+            maxLength={PROGRAM_GOAL_MAX_LENGTH}
             placeholder={t('generator.placeholder')}
           />
           <div>
             <Button
               type="button"
               onClick={generate}
-              disabled={generating || goal.trim().length < 10}
+              disabled={generating || goal.trim().length < PROGRAM_GOAL_MIN_LENGTH}
               className="min-h-tap"
             >
               {generating ? (
@@ -173,6 +214,33 @@ export function ProgramGenerator() {
             <p className="text-xs text-muted-foreground">{t('generator.reviewDescription')}</p>
           </CardHeader>
           <CardContent className="flex flex-col gap-5">
+            {adjustments.length > 0 && (
+              <div
+                role="status"
+                className="rounded-md border border-amber-500/50 bg-amber-500/5 p-3 text-sm"
+              >
+                <p className="font-medium">
+                  {t('generator.adjustedTitle', { count: adjustments.length })}
+                </p>
+                <p className="mt-1 text-xs text-muted-foreground">
+                  {t('generator.adjustedDescription')}
+                </p>
+                <ul className="mt-2 list-disc space-y-0.5 pl-5 text-xs">
+                  {adjustments.map((a) => (
+                    <li key={a.path}>
+                      {t('generator.adjustedItem', {
+                        workout: a.workoutName,
+                        exercise: a.exerciseName,
+                        field: fieldLabel[a.field],
+                        received: a.received,
+                        // A removed cardio value has nothing in its place.
+                        used: a.used ?? '-',
+                      })}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label className="text-sm">{t('programName')}</Label>
@@ -239,70 +307,96 @@ export function ProgramGenerator() {
                           <Trash2 className="size-4 text-rose-600" />
                         </Button>
                       </div>
-                      <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
-                        <NumField
-                          label={t('exercise.sets')}
-                          value={ex.targetSets}
-                          onChange={(v) => patchExercise(wi, ei, { targetSets: num(v) })}
+                      {isCardioDraft(ex) ? (
+                        // A cardio exercise is prescribed by a duration and
+                        // what goes with it (issue #558), never by sets, reps
+                        // and RIR: those stay the placeholders it came with.
+                        <CardioPrescriptionFields
+                          idPrefix={`cardio-${wi}-${ei}`}
+                          value={readCardioPrescription(ex, GENERATED_CARDIO_FIELD)}
+                          onChange={(patch) => patchExercise(wi, ei, cardioPatch(patch))}
                         />
-                        <NumField
-                          label={t('exercise.repsMin')}
-                          value={ex.targetRepsMin}
-                          onChange={(v) => patchExercise(wi, ei, { targetRepsMin: num(v) })}
-                        />
-                        <NumField
-                          label={t('exercise.repsMax')}
-                          value={ex.targetRepsMax}
-                          onChange={(v) => patchExercise(wi, ei, { targetRepsMax: num(v) })}
-                        />
-                        <NumField
-                          label="RIR"
-                          value={ex.targetRIR}
-                          onChange={(v) => patchExercise(wi, ei, { targetRIR: num(v) })}
-                        />
-                        <NumField
-                          label={t('exercise.rest')}
-                          value={ex.restSec}
-                          onChange={(v) => patchExercise(wi, ei, { restSec: num(v) })}
-                        />
-                      </div>
-                      <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
-                        <div className="space-y-1">
-                          <Label className="text-[11px] text-muted-foreground">
-                            {t('exercise.autoregulationMode')}
-                          </Label>
-                          <Select
-                            value={ex.autoregulationMode ?? 'PRESERVE_RIR'}
-                            onValueChange={(value) =>
-                              patchExercise(wi, ei, {
-                                autoregulationMode: value as 'PRESERVE_RIR' | 'PRESERVE_REPS',
-                              })
-                            }
-                          >
-                            <SelectTrigger className="h-8 text-xs">
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="PRESERVE_RIR">
-                                {t('exercise.preserveRir')}
-                              </SelectItem>
-                              <SelectItem value="PRESERVE_REPS">
-                                {t('exercise.preserveReps')}
-                              </SelectItem>
-                            </SelectContent>
-                          </Select>
-                        </div>
-                        <OptionalNumField
-                          label={t('exercise.fatigueRate')}
-                          value={ex.fatigueRate}
-                          onChange={(value) => patchExercise(wi, ei, { fatigueRate: value })}
-                        />
-                        <OptionalNumField
-                          label={t('exercise.loadAdjustment')}
-                          value={ex.loadAdjustmentPct}
-                          onChange={(value) => patchExercise(wi, ei, { loadAdjustmentPct: value })}
-                        />
-                      </div>
+                      ) : (
+                        <>
+                          <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+                            <NumField
+                              label={t('exercise.sets')}
+                              value={ex.targetSets}
+                              onChange={(v) => patchExercise(wi, ei, { targetSets: num(v) })}
+                            />
+                            <NumField
+                              label={t('exercise.repsMin')}
+                              value={ex.targetRepsMin}
+                              onChange={(v) => patchExercise(wi, ei, { targetRepsMin: num(v) })}
+                            />
+                            <NumField
+                              label={t('exercise.repsMax')}
+                              value={ex.targetRepsMax}
+                              onChange={(v) => patchExercise(wi, ei, { targetRepsMax: num(v) })}
+                            />
+                            <div className="space-y-1">
+                              <Label
+                                htmlFor={`effort-${wi}-${ei}`}
+                                className="text-[11px] text-muted-foreground"
+                              >
+                                {effortScale}
+                              </Label>
+                              <EffortInput
+                                id={`effort-${wi}-${ei}`}
+                                rir={ex.targetRIR}
+                                // An empty or invalid entry writes nothing: the draft
+                                // keeps its target and the field shows it again on blur.
+                                onRirChange={(rir) => {
+                                  if (rir != null) patchExercise(wi, ei, { targetRIR: rir });
+                                }}
+                                className="h-8 text-sm"
+                              />
+                            </div>
+                            <NumField
+                              label={t('exercise.rest')}
+                              value={ex.restSec}
+                              onChange={(v) => patchExercise(wi, ei, { restSec: num(v) })}
+                            />
+                          </div>
+                          <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+                            <div className="space-y-1">
+                              <Label className="text-[11px] text-muted-foreground">
+                                {t('exercise.autoregulationMode')}
+                              </Label>
+                              <Select
+                                value={ex.autoregulationMode ?? 'PRESERVE_RIR'}
+                                onValueChange={(value) =>
+                                  patchExercise(wi, ei, {
+                                    autoregulationMode: value as 'PRESERVE_RIR' | 'PRESERVE_REPS',
+                                  })
+                                }
+                              >
+                                <SelectTrigger className="h-8 text-xs">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="PRESERVE_RIR">
+                                    {t('exercise.preserveRir')}
+                                  </SelectItem>
+                                  <SelectItem value="PRESERVE_REPS">
+                                    {t('exercise.preserveReps')}
+                                  </SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <OptionalNumField
+                              label={t('exercise.fatigueRate')}
+                              value={ex.fatigueRate}
+                              onChange={(value) => patchExercise(wi, ei, { fatigueRate: value })}
+                            />
+                            <OptionalNumField
+                              label={t('exercise.loadAdjustment')}
+                              value={ex.loadAdjustmentPct}
+                              onChange={(value) => patchExercise(wi, ei, { loadAdjustmentPct: value })}
+                            />
+                          </div>
+                        </>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -329,6 +423,26 @@ export function ProgramGenerator() {
       )}
     </div>
   );
+}
+
+type DraftExercise = Draft['workouts'][number]['exercises'][number];
+
+// True when the draft exercise is shown as cardio: it will be saved as cardio
+// and the model gave it a duration. `null` is a duration the user emptied, so
+// the row does not turn into a strength row while they retype it; a cardio
+// exercise the model wrote the old way (no cardio field at all) keeps the
+// strength fields it came with.
+function isCardioDraft(exercise: DraftExercise): boolean {
+  return isGeneratedCardio(exercise) && exercise.targetDurationMin !== undefined;
+}
+
+// A change made in the cardio fields, under the keys of the draft.
+function cardioPatch(patch: CardioPrescription): Partial<DraftExercise> {
+  const out: Partial<DraftExercise> = {};
+  for (const key of CARDIO_PRESCRIPTION_KEYS) {
+    if (key in patch) out[GENERATED_CARDIO_FIELD[key]] = patch[key];
+  }
+  return out;
 }
 
 function NumField({

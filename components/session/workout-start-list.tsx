@@ -13,6 +13,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select';
+import { PlanTodayCard } from '@/components/session/plan-today-card';
 import { StartWorkoutButton } from '@/components/session/start-workout-button';
 
 interface WorkoutOption {
@@ -84,7 +85,26 @@ export function WorkoutStartList({
             </Card>
           </li>
         ))}
+        {/* Freestyle (issue #388): train off-plan without a throwaway program. */}
+        <li>
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base">{t('freestyleSession')}</CardTitle>
+              <CardDescription className="text-xs">{t('startEmptyDescription')}</CardDescription>
+            </CardHeader>
+            <CardContent className="pt-0">
+              <StartWorkoutButton
+                gymId={gymId === 'none' ? null : gymId}
+                variant={workouts.length > 0 ? 'outline' : 'default'}
+              />
+            </CardContent>
+          </Card>
+        </li>
       </ul>
+
+      {/* Plan today for me (issue #539): a generated session for the gym
+          selected above. Outside the list: it is not a saved workout. */}
+      <PlanTodayCard gymId={gymId === 'none' ? null : gymId} />
     </>
   );
 }

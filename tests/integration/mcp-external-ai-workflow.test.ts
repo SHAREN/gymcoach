@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { db } from '@/lib/db';
 import {
   bindCompatibleExerciseEquipment,
+  executeWorkoutEditTool,
   getExternalAiImportContext,
   importOrUpdateWorkoutData,
   reuseOrCreatePhysicalEquipment,
@@ -166,6 +167,38 @@ describe('external AI over MCP workflow', () => {
     expect(await db.session.count({ where: { userId: user.id } })).toBe(2);
   });
 
+  it('preserves stored workout metadata when the MCP tool corrects only the number of reps', async () => {
+    const { user, gym } = await seedUser('partial-workout-edit');
+    const exercise = await seedExercise(user.id, 'Press');
+    const startedAt = new Date('2026-09-05T04:00:00Z');
+    const finishedAt = new Date('2026-09-05T04:45:00Z');
+    const completedAt = new Date('2026-09-05T04:15:00Z');
+    const session = await db.session.create({
+      data: { userId: user.id, gymId: gym.id, startedAt, finishedAt, notes: 'Session note' },
+    });
+    const set = await db.set.create({
+      data: {
+        sessionId: session.id, exerciseId: exercise.id, setNumber: 1, weight: 75,
+        reps: 8, rir: 2.5, notes: 'Set note', isWarmup: true, isDropSet: true, completedAt,
+      },
+    });
+
+    await importOrUpdateWorkoutData(user.id, 'token-owner', {
+      operationId: 'update-reps-only-001', sessionId: session.id, sets: [{ id: set.id, reps: 9 }],
+    });
+    expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual(session);
+    expect(await db.set.findUniqueOrThrow({ where: { id: set.id } })).toEqual({ ...set, reps: 9 });
+
+    await importOrUpdateWorkoutData(user.id, 'token-owner', {
+      operationId: 'explicit-clears-001', sessionId: session.id, notes: null,
+      sets: [{ id: set.id, rir: null, isWarmup: false, isDropSet: false, notes: null }],
+    });
+    expect(await db.session.findUniqueOrThrow({ where: { id: session.id } })).toEqual({ ...session, notes: null });
+    expect(await db.set.findUniqueOrThrow({ where: { id: set.id } })).toEqual({
+      ...set, reps: 9, rir: null, isWarmup: false, isDropSet: false, notes: null,
+    });
+  });
+
   it('rejects an existing-session gym mismatch and explicit wrong-gym equipment', async () => {
     const owner = await seedUser('session-scope');
     const otherGym = await db.gym.create({ data: { userId: owner.user.id, name: 'Other owned gym' } });
@@ -236,5 +269,31 @@ describe('external AI over MCP workflow', () => {
     expect(updated.gymEquipmentId).toBeNull();
     expect(updated.equipmentNameSnapshot).toBeNull();
     expect(updated.equipmentLoadSnapshot).toBeNull();
+  });
+});
+
+describe('separately scoped MCP history amendments', () => {
+  it('does not grant history edits to append-only tokens and confirms atomic, fresh previews', async () => {
+    const {user}=await seedUser('preview-edit');
+    const exercise=await seedExercise(user.id,'History cable row');
+    const session=await db.session.create({data:{userId:user.id,startedAt:new Date('2026-01-03T10:00:00Z'),finishedAt:new Date('2026-01-03T11:00:00Z'),notes:'kept'}});
+    const row=await db.set.create({data:{sessionId:session.id,exerciseId:exercise.id,setNumber:1,weight:70,reps:8,rir:0.5,notes:'kept note'}});
+    const editor={userId:user.id,tokenId:'synthetic-editor',scopes:['sessions:edit'] as const};
+    const append={...editor,tokenId:'synthetic-append',scopes:['sessions:write'] as const};
+    const operation={operationId:'fixture-history-operation',sessionId:session.id,sets:[{id:row.id,reps:9}]};
+    await expect(executeWorkoutEditTool(append,operation,{dryRun:true})).rejects.toThrow('sessions:edit');
+    await expect(executeWorkoutEditTool(editor,operation,{confirmed:true})).rejects.toThrow('previewToken');
+    const first=await executeWorkoutEditTool(editor,operation,{dryRun:true});
+    expect(first).toHaveProperty('previewToken');
+    const previewToken=(first as {previewToken:string}).previewToken;
+    expect(await db.set.findUnique({where:{id:row.id},select:{reps:true,rir:true}})).toEqual({reps:8,rir:0.5});
+    expect(await db.mcpMutation.count({where:{userId:user.id}})).toBe(0);
+    await db.set.update({where:{id:row.id},data:{weight:72.5}});
+    await expect(executeWorkoutEditTool(editor,operation,{confirmed:true,previewToken})).rejects.toThrow();
+    const next=await executeWorkoutEditTool(editor,operation,{dryRun:true});
+    await executeWorkoutEditTool(editor,operation,{confirmed:true,previewToken:(next as {previewToken:string}).previewToken});
+    expect(await db.set.findUnique({where:{id:row.id},select:{reps:true,rir:true,weight:true,notes:true}})).toEqual({reps:9,rir:0.5,weight:72.5,notes:'kept note'});
+    expect(await db.mcpWriteAudit.count({where:{userId:user.id,scope:'sessions:edit',outcome:'OK'}})).toBe(1);
+    expect(await db.mcpWriteAudit.count({where:{userId:user.id,scope:'sessions:edit',outcome:'REFUSED'}})).toBe(1);
   });
 });

@@ -1,3 +1,4 @@
+// @vitest-environment jsdom
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '@testing-library/react';
 import { ConditioningCard, type ConditioningWeekView } from './conditioning-card';
@@ -32,6 +33,17 @@ describe('ConditioningCard', () => {
     render(<ConditioningCard weeks={weeks} />);
     expect(
       screen.getByText(/This week: 45 min · 5.5 km · 1 session · 2-week total: 135 min, 15.5 km./),
+    ).toBeInTheDocument();
+  });
+
+  it('converts the distances to miles for a miles user (issue #582)', () => {
+    const weeks = [
+      week({ weekKey: '2026-W23', weekStartIso: '2026-06-01T00:00:00.000Z', minutes: 90, distanceKm: 10, sessions: 2 }),
+      week({ minutes: 45, distanceKm: 5, sessions: 1 }),
+    ];
+    render(<ConditioningCard weeks={weeks} distanceUnit="mi" />);
+    expect(
+      screen.getByText(/This week: 45 min · 3.11 mi · 1 session · 2-week total: 135 min, 9.32 mi./),
     ).toBeInTheDocument();
   });
 

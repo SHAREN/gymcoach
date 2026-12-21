@@ -1,5 +1,11 @@
 import { z } from 'zod';
-import { Sex, TrainingGoal, WeightUnit } from '@/lib/prisma-client';
+import {
+  DistanceUnitPreference,
+  EffortScale,
+  Sex,
+  TrainingGoal,
+  WeightUnit,
+} from '@/lib/prisma-client';
 import { coachingProfilePatchSchema } from '@/lib/schemas/coaching-profile';
 
 // Max length of the free-text note to the coach (issue #188). Shared between
@@ -14,6 +20,9 @@ export const profileUpdateSchema = z.object({
   // Bodyweight in kg, used to compute the effective tonnage on bodyweight
   // exercises. null reverts to the set.weight-only behavior.
   bodyweight: z.number().min(20, 'Too low').max(300, 'Too high').nullable().optional(),
+  // Target bodyweight in kg (issue #398), drawn as a goal line on the
+  // bodyweight chart. Same bounds as the bodyweight; null clears the goal.
+  bodyweightGoalKg: z.number().min(20, 'Too low').max(300, 'Too high').nullable().optional(),
   sex: z.nativeEnum(Sex).nullable().optional(),
   heightCm: z.number().int().min(100).max(250).nullable().optional(),
   goal: z.nativeEnum(TrainingGoal).nullable().optional(),
@@ -33,6 +42,11 @@ export const profileUpdateSchema = z.object({
   coachingProfile: coachingProfilePatchSchema.optional(),
   // Preferred weight unit (display + input only; data stays in kg).
   unit: z.nativeEnum(WeightUnit).optional(),
+  // Preferred distance unit for cardio (issue #582; display + input only,
+  // distance stays in meters). null = automatic: it follows the weight unit.
+  distanceUnit: z.nativeEnum(DistanceUnitPreference).nullable().optional(),
+  // Preferred effort scale (display + input only; sets always store RIR).
+  effortScale: z.nativeEnum(EffortScale).optional(),
 });
 
 export type ProfileUpdate = z.infer<typeof profileUpdateSchema>;

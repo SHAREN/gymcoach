@@ -1,7 +1,6 @@
 export const exercises = {
   title: 'Exercise catalog',
-  savedCount:
-    '{count, plural, =0 {No exercises saved.} one {# exercise saved.} other {# exercises saved.}}',
+  savedCount: '{count, plural, =0 {No exercises saved.} one {# exercise saved.} other {# exercises saved.}}',
   search: 'Search exercises by name',
   muscleFilter: 'Muscle group',
   allMuscles: 'All muscles',
@@ -22,8 +21,7 @@ export const exercises = {
   equipmentType: 'Equipment type',
   defaultRest: 'Default rest (seconds)',
   bodyweight: 'Bodyweight exercise',
-  bodyweightDescription:
-    'For pull-ups, dips and push-ups, effective tonnage includes your bodyweight. Enter only added weight; use a negative value for assistance.',
+  bodyweightDescription: 'For pull-ups, dips and push-ups, effective tonnage includes your bodyweight. Enter only added weight; use a negative value for assistance.',
   notes: 'Notes / instructions (optional)',
   created: 'Exercise created.',
   updated: 'Exercise updated.',
@@ -31,14 +29,12 @@ export const exercises = {
   saveError: 'Could not save the exercise.',
   deleteError: 'Could not delete the exercise.',
   deleteTitle: 'Delete this exercise?',
-  deleteDescription:
-    '{name} will be removed from the catalog. It cannot be deleted while used in a program or training history.',
+  deleteDescription: '{name} will be removed from the catalog. It cannot be deleted while used in a program or training history.',
   deleting: 'Deleting...',
   detail: {
     back: 'Back to exercises',
     equipmentTitle: 'Equipment by gym',
-    equipmentDescription:
-      'Link the physical equipment that can perform this exercise. Choose one preferred item per gym when you want it selected by default.',
+    equipmentDescription: 'Link the physical equipment that can perform this exercise. Choose one preferred item per gym when you want it selected by default.',
     noGyms: 'No gyms are configured yet.',
     noPhysicalEquipment: 'No physical equipment has been added to your gyms yet.',
     gymHasNoEquipment: 'This gym has no physical equipment yet.',
@@ -57,12 +53,17 @@ export const exercises = {
     openSession: 'Open workout',
     reps: 'Reps',
     equipmentShort: 'Equipment',
+    backToSession: 'Back to workout',
+    information: 'Exercise information',
+    muscle: 'Primary muscle group',
+    equipment: 'Equipment',
+    defaultRest: 'Default rest',
+    seconds: 'sec',
   },
   media: {
     button: 'Technique',
     open: 'View technique for {name}',
-    description:
-      'Start and finish frames alternate automatically. Pause to inspect either position.',
+    description: 'Start and finish frames alternate automatically. Pause to inspect either position.',
     start: 'Start',
     finish: 'Finish',
     startAlt: '{name} starting position',
@@ -73,13 +74,12 @@ export const exercises = {
     pause: 'Pause animation',
     similarVariant: 'Similar variant',
     equipment: 'Equipment',
-    equipmentDescription:
-      'Required equipment: {equipment}. The frames also show how the equipment or machine should look and be positioned.',
-    disclaimer:
-      'Use the frames as a visual reference, not as a substitute for coaching. Stop if the movement causes sharp pain.',
+    equipmentDescription: 'Required equipment: {equipment}. The frames also show how the equipment or machine should look and be positioned.',
+    disclaimer: 'Use the frames as a visual reference, not as a substitute for coaching. Stop if the movement causes sharp pain.',
     source: 'Source: {source} · {license}',
     missing: 'No verified local media is mapped to this custom exercise yet.',
     searchCommons: 'Search Wikimedia Commons',
+    unavailable: 'This image could not load. Images you have seen once online stay available offline.',
   },
   muscleGroups: {
     chest: 'Chest',
@@ -113,8 +113,6 @@ export const exercises = {
     cardio: 'Cardio equipment',
     other: 'Other / unrestricted',
   },
-  // Compact forms for the catalog card, where the label shares a line with
-  // the category and rest time at mobile width (issue #330).
   equipmentTypesShort: {
     dumbbell: 'Dumbbells',
     barbell: 'Barbell',
@@ -123,5 +121,26 @@ export const exercises = {
     bodyweight: 'Bodyweight',
     cardio: 'Cardio machine',
     other: 'Any equipment',
+  },
+  favorites: 'Favourites',
+  favorite: 'Add {name} to favourites',
+  unfavorite: 'Remove {name} from favourites',
+  favoriteError: 'Could not update your favourites.',
+  filters: {
+    title: 'Filters',
+    muscles: '{count, plural, =0 {Muscles} other {Muscles (#)}}',
+    muscleListLabel: 'Filter by muscle group',
+    muscleHint: 'Tap a muscle on the figure or pick it in the list.',
+    otherHint: 'Cardio and unclassified exercises are under Other.',
+    gymOnly: 'Only what my gym has',
+    gymSelect: 'Gym',
+    gymRule: 'Checked against the equipment saved for {gym}. Dumbbell and barbell exercises are hidden when the gym has no such weights, and so is any exercise switched off for this gym. Bodyweight, machine, cable and cardio exercises, and exercises with no set equipment type, stay listed.',
+    gymEmpty: 'No equipment is saved for {gym} yet, so dumbbell and barbell exercises are hidden, like any exercise switched off for this gym. Bodyweight, machine, cable and cardio exercises, and exercises with no set equipment type, stay listed.',
+    noGym: 'Save a gym and its equipment to list only the exercises you can do there.',
+    manageGyms: 'Gyms and equipment',
+    clear: 'Clear filters',
+    noResultsTitle: 'No exercises match these filters',
+    noResultsDescription: 'Nothing in the catalog matches the search, the muscles and the gym equipment together.',
+    resultCount: '{count, plural, =0 {No exercises shown.} one {# exercise shown.} other {# exercises shown.}}',
   },
 };

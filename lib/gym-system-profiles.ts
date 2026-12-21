@@ -1,3 +1,4 @@
+import { inTransaction, type DbClient } from '@/lib/db-transaction';
 import { ApiError } from '@/lib/api';
 import { db } from '@/lib/db';
 import type { BarbellDiameterFamily, EquipmentType, Prisma } from '@/lib/prisma-client';
@@ -99,23 +100,23 @@ export async function initializeOwnedGymSystemProfiles(
   await syncManagedBarLinks(tx, userId, gymId);
 }
 
-export async function getOwnedGymSystemProfiles(userId: string, gymId: string) {
+export async function getOwnedGymSystemProfiles(userId: string, gymId: string, client: DbClient = db) {
   const [gym, exercises, pools, bars, configs] = await Promise.all([
-    db.gym.findFirst({
+    client.gym.findFirst({
       where: { id: gymId, userId },
       select: { id: true, name: true, dumbbellWeights: true },
     }),
-    db.exercise.findMany({
+    client.exercise.findMany({
       where: { userId, equipmentType: { in: ['DUMBBELL', 'BARBELL'] } },
       orderBy: { name: 'asc' },
       select: { id: true, name: true, equipmentType: true, muscleGroup: true, category: true },
     }),
-    db.gymPlatePool.findMany({
+    client.gymPlatePool.findMany({
       where: { gymId, systemBarbellFamily: { not: null } },
       orderBy: { systemBarbellFamily: 'asc' },
       include: { plates: { orderBy: { weightKg: 'asc' } } },
     }),
-    db.gymEquipment.findMany({
+    client.gymEquipment.findMany({
       where: { gymId, systemBarbellFamily: { not: null } },
       orderBy: [{ systemBarbellFamily: 'asc' }, { baseLoadKg: 'asc' }],
       select: {
@@ -132,7 +133,7 @@ export async function getOwnedGymSystemProfiles(userId: string, gymId: string) {
         systemBarbellFamily: true,
       },
     }),
-    db.gymExerciseConfig.findMany({
+    client.gymExerciseConfig.findMany({
       where: { gymId },
       select: { exerciseId: true, isAvailable: true, systemProfileSupported: true },
     }),
@@ -196,8 +197,9 @@ export async function saveOwnedDumbbellsSystemProfile(
   userId: string,
   gymId: string,
   input: GymDumbbellsSystemProfileInput,
+  client: DbClient = db,
 ) {
-  await db.$transaction(async (tx) => {
+  await inTransaction(client, async (tx) => {
     await initializeOwnedGymSystemProfiles(tx, userId, gymId);
     const exerciseIds = await validateSystemExerciseIds(tx, userId, 'DUMBBELL', input.exerciseIds);
     await replaceSystemExerciseSupport(tx, userId, gymId, 'DUMBBELL', exerciseIds);
@@ -206,15 +208,16 @@ export async function saveOwnedDumbbellsSystemProfile(
       data: { dumbbellWeights: input.weightsKg },
     });
   });
-  return getOwnedGymSystemProfiles(userId, gymId);
+  return getOwnedGymSystemProfiles(userId, gymId, client);
 }
 
 export async function saveOwnedBarbellSystemProfile(
   userId: string,
   gymId: string,
   input: GymBarbellSystemProfileInput,
+  client: DbClient = db,
 ) {
-  await db.$transaction(async (tx) => {
+  await inTransaction(client, async (tx) => {
     await initializeOwnedGymSystemProfiles(tx, userId, gymId);
     const supportedExerciseIds = await validateSystemExerciseIds(
       tx,
@@ -343,7 +346,7 @@ export async function saveOwnedBarbellSystemProfile(
     });
   });
 
-  return getOwnedGymSystemProfiles(userId, gymId);
+  return getOwnedGymSystemProfiles(userId, gymId, client);
 }
 
 export async function rejectOwnedSystemBarMutation(userId: string, equipmentId: string) {

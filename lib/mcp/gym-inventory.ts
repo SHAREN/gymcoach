@@ -1,3 +1,4 @@
+import type { DbClient } from '@/lib/db-transaction';
 import { db } from '@/lib/db';
 import { listOwnedGymEquipment } from '@/lib/gym-equipment';
 import { listOwnedGymPlatePools, upsertOwnedGymPlatePool } from '@/lib/gym-plate-pools';
@@ -44,9 +45,9 @@ export async function listMcpGyms(userId: string) {
   };
 }
 
-export async function resolveOwnedGymId(userId: string, requestedGymId?: string) {
+export async function resolveOwnedGymId(userId: string, requestedGymId?: string, client: DbClient = db) {
   if (requestedGymId) {
-    const gym = await db.gym.findFirst({
+    const gym = await client.gym.findFirst({
       where: { id: requestedGymId, userId },
       select: { id: true },
     });
@@ -54,13 +55,13 @@ export async function resolveOwnedGymId(userId: string, requestedGymId?: string)
     return gym.id;
   }
 
-  const user = await db.user.findUnique({
+  const user = await client.user.findUnique({
     where: { id: userId },
     select: { activeGymId: true },
   });
   if (!user?.activeGymId) throw new Error('No gym selected and no active gym is configured.');
 
-  const gym = await db.gym.findFirst({
+  const gym = await client.gym.findFirst({
     where: { id: user.activeGymId, userId },
     select: { id: true },
   });
@@ -76,15 +77,16 @@ export async function updateMcpGymFreeWeights(
     plateWeights?: number[];
     barWeights?: number[];
   },
+  client: DbClient = db,
 ) {
-  const gymId = await resolveOwnedGymId(userId, requestedGymId);
-  let profiles = await getOwnedGymSystemProfiles(userId, gymId);
+  const gymId = await resolveOwnedGymId(userId, requestedGymId, client);
+  let profiles = await getOwnedGymSystemProfiles(userId, gymId, client);
 
   if (patch.dumbbellWeights !== undefined) {
     profiles = await saveOwnedDumbbellsSystemProfile(userId, gymId, {
       weightsKg: patch.dumbbellWeights,
       exerciseIds: profiles.dumbbells.exerciseLinks.map((exercise) => exercise.id),
-    });
+    }, client);
   }
 
   if (patch.plateWeights !== undefined || patch.barWeights !== undefined) {
@@ -131,10 +133,10 @@ export async function updateMcpGymFreeWeights(
     profiles = await saveOwnedBarbellSystemProfile(userId, gymId, {
       exerciseIds: current.exerciseLinks.map((exercise) => exercise.id),
       families,
-    });
+    }, client);
   }
 
-  const gym = await db.gym.findFirstOrThrow({
+  const gym = await client.gym.findFirstOrThrow({
     where: { id: gymId, userId },
     select: {
       id: true,
@@ -154,27 +156,29 @@ export async function updateMcpGymSystemProfile(
   input:
     | ({ kind: 'DUMBBELLS' } & GymDumbbellsSystemProfileInput)
     | ({ kind: 'BARBELL' } & GymBarbellSystemProfileInput),
+  client: DbClient = db,
 ) {
-  const gymId = await resolveOwnedGymId(userId, requestedGymId);
+  const gymId = await resolveOwnedGymId(userId, requestedGymId, client);
   if (input.kind === 'DUMBBELLS') {
     return saveOwnedDumbbellsSystemProfile(userId, gymId, {
       weightsKg: input.weightsKg,
       exerciseIds: input.exerciseIds,
-    });
+    }, client);
   }
   return saveOwnedBarbellSystemProfile(userId, gymId, {
     exerciseIds: input.exerciseIds,
     families: input.families,
-  });
+  }, client);
 }
 
 export async function upsertMcpGymPlatePool(
   userId: string,
   requestedGymId: string | undefined,
   input: GymPlatePoolInput,
+  client: DbClient = db,
 ) {
-  const gymId = await resolveOwnedGymId(userId, requestedGymId);
-  return upsertOwnedGymPlatePool(userId, gymId, input);
+  const gymId = await resolveOwnedGymId(userId, requestedGymId, client);
+  return upsertOwnedGymPlatePool(userId, gymId, input, client);
 }
 
 export async function getMcpGymInventory(userId: string, baseUrl: string, requestedGymId?: string) {

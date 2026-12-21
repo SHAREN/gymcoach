@@ -96,6 +96,12 @@ survives in branches/PRs (resume from there), but unexpected working-tree change
 stop-and-reground signal. The replacement tick's prompt should state what is already
 merged so it never redoes or fights prior work.
 
+A dead agent's worktree may hold committed work that never reached a push (lesson L58:
+the #568 implementer died on an expired login after committing). Before re-running the
+task, read that worktree (`git -C <worktree> status`, `git -C <worktree> log
+origin/main..HEAD`) and resume from its commits. This is also why an implementer commits
+each finished step instead of only at the end.
+
 ## Concurrent ticks: one worktree each (lesson L15)
 
 A git checkout is single-writer state: `HEAD`, the index, and the branch pointer are shared
@@ -109,10 +115,59 @@ reverted forward, re-shipped as PR #279).
 - **Give each concurrently running dev/ship tick its own `git worktree`** (`git worktree
   add ../wt-<task> <branch>`), so branch checkouts and commits in one tick never touch
   another tick's tree. Worktrees do not share `node_modules` (lesson L4: `npm ci` +
-  `npm rebuild bcrypt` + `prisma migrate deploy` in a fresh worktree before the gate).
+  `npm rebuild bcrypt` in a fresh worktree before the gate; `verify.sh --full` now migrates
+  the test database itself).
 - **Until worktree isolation is in place, serialize same-checkout ticks** - never overlap
   two ticks in one tree. This is stricter than the same-file serialization of step 4: any
   two ticks sharing a tree must not overlap, related or not.
+- **Reviewers write git state too (lesson L38).** A review subagent never runs `git
+  checkout`/`git switch` in the main checkout or in another tick's worktree; on 2026-10-09
+  two did, and one detached another tick's `HEAD` mid-work. It reads via `gh pr diff`,
+  `git show <sha>:<path>` and `git diff`, or takes a read-only snapshot with
+  `bash automation/review/snapshot.sh <pr>` (a detached worktree at the PR head under the
+  scratch dir; `--remove <dir>` deletes it).
+- **Enforced by a hook, not only by these rules.** `.claude/settings.json` runs
+  `automation/hooks/guard-git.cjs` before every Bash call. A **subagent** (its hook input
+  carries `agent_id`) is refused `git checkout <ref>`, `git switch`, `git reset --hard`/
+  `<commit>`, `git clean -f`, rebase-like commands and path-wide restores when their target
+  (after `cd`, `pushd` or `git -C`) is a primary checkout, such as the main checkout, or a
+  worktree other than its own, and it may not remove, move or prune a worktree (its own
+  included: the orchestrator removes worktrees), delete a branch or rewrite a branch ref.
+  The **main session** keeps the main checkout but is refused in another session's worktree.
+  Everyone is refused the stash forms that act on the shared stack without a tag. A tick
+  starts its branch with `git fetch origin && git worktree add -b <branch> <path> origin/main`
+  (or its Agent isolation worktree). The operator can turn the guard off for one session by
+  starting Claude Code with `GYMCOACH_GIT_GUARD=off`.
+- **Session-start canary.** The guard recognises a subagent by `agent_id` in its hook input
+  (Claude Code 2.1.296 or later); if a version stopped sending it, subagents would pass as
+  the main session and the guard would fail open for them. At the start of a loop run the
+  orchestrator runs `node automation/hooks/guard-git.cjs --self-test` (decision logic), then
+  spawns one non-isolated subagent that runs `git -C <main-checkout> reset --soft HEAD` (a
+  no-op if it ever runs) and must report `Blocked by the git guard`. If it is not blocked,
+  do not run non-isolated subagents in that session: use Agent worktree isolation only,
+  and report it.
+- **Concurrency is capped, not only advised.** On 2026-10-13 three or four parallel ticks
+  plus Docker took the load average to ~20 and crashed local E2E. `verify.sh` now takes
+  one of `GYMCOACH_HEAVY_SLOTS` machine-wide slots (default a quarter of the cores) and
+  waits, naming the holders, when all are taken; a session may run at most
+  `GYMCOACH_MAX_SUBAGENTS` (default 3) subagents at once, and the next Agent call is
+  refused until a completion notification arrives (`automation/hooks/dispatch-limit.cjs`).
+  Dispatch at most three ticks, and treat a dispatch refusal as "wait", never as a reason
+  to retry in a loop. A review wave larger than the limit (the four lenses of an external
+  PR's pass 2) goes out in batches of at most three: dispatch three, then the fourth after
+  a completion notification; or the operator raises `GYMCOACH_MAX_SUBAGENTS` for that
+  session. `GYMCOACH_SESSION_TOKEN_BUDGET` bounds a run's subagent token spend.
+  **A usage limit fails a wave at once** (lesson L80, 2026-12-10): agents that fail
+  without a `SubagentStop` keep their dispatch slots until their transcripts have been
+  silent for `GYMCOACH_SUBAGENT_IDLE_MINUTES` (60). Count them as held, re-dispatch the
+  stopped tracks on Opus 5.5, the fallback model, as slots free up, and check each failed track's
+  branch and gate before reusing it.
+  **A tick that generates load never runs beside a tick that gates** (lesson L69): busy
+  loops, stress runs or repeated test runs that reproduce a timeout are a heavy job the
+  slot count does not see. Schedule them when no gate runs, start no gate until they
+  stop, and re-run on a calm machine any gate that went red while they ran. On
+  2026-12-08 the #613 tick's busy loops overlapped the #612 fixup gate, which went red
+  twice at the unit tier and passed on the same tree once the load was gone.
 - **If a commit still lands on `main`, revert forward** (a revert commit restoring `main`'s
   content), never `git push --force` shared history (it is denied anyway), then re-ship the
   work through a proper PR.
@@ -126,7 +181,50 @@ shared-infra `flock` for the test Postgres and dev port (L16), which serialized 
 `--full` gates without anyone coordinating them. So the recipe is: pick file-disjoint issues
 (step 4's same-file serialization still applies - it decides *what* may run in parallel,
 worktrees only decide *where*), `git worktree add ../gymcoach-wt-<n>` per tick, `npm ci` +
-`npm rebuild bcrypt` + `prisma migrate deploy` in each (L4), let the ticks stop at the PR
+`npm rebuild bcrypt` in each (L4; the test database is migrated by `verify.sh --full`), let the ticks stop at the PR
 (L3), and ship them one at a time. Clean up with `git worktree remove` after the merge -
-and note that `gh pr merge --delete-branch` exits 1 after a successful merge while the
-branch is still checked out in a worktree (see the `ship-pr` skill, step 5).
+and merge through the pinned merge gate (`automation/publish/merge.ts`, see the `ship-pr`
+skill, step 5), which deletes a same-repo head branch on the remote after the merge. The
+old `gh pr merge --delete-branch` exited 1 after a successful merge while the branch was
+still checked out in a worktree; the gate's remote deletion does not have that problem.
+
+A workflow that splits a batch issue into parallel tracks (2026-11-17: #571 and #576, four
+tracks each) gets its worktrees from Agent isolation, which branches from the repository of
+the session's working directory. Launch it from the checkout, never with the scratchpad as
+the working directory: there the isolation cannot start and the launch fails at once
+(lesson L59). Check with `git rev-parse --show-toplevel` before the launch.
+
+**A refused command is a stop, not a puzzle** (lesson L67, operator 2026-11-26). When a
+hook, the harness's worktree isolation or a permission refuses a command, no agent rewrites
+it to get past the check (split words, quoting, globs, wrapper scripts, encodings). It uses
+the dedicated tool or a plainer command, or stops and reports what was refused and what is
+blocked; every report says when a check was refused. The orchestrator reads the transcript of
+a run that met refusals: on #595 that is how a disguised command, reported as "nothing was
+bypassed", was caught.
+
+Parallel tracks share the session's scratchpad and the machine (2026-11-24, lessons L63 and
+L65). Give each agent its own scratch subdirectory in the brief (a file prefix was not
+enough: on 2026-12-08/09 parallel agents still collided on `gate1.log` and `pr-body.md`,
+lesson L71), and read a gate's verdict from the ledger `verify` line whose `treeSha`
+equals `git rev-parse <head>^{tree}`, never from a log file another agent may have
+written. Not its `headSha`: the gate runs before the commit, so that is the parent, which
+parallel tracks branched from the same `origin/main` share (`automation/publish/local-gate.ts`:
+the tree is the evidence). Only a line with `treeChanged: false` carries a `treeSha`. A
+worktree that links the main checkout's `node_modules` records the commit's tree plus that
+symlink, a different SHA from `git rev-parse <head>^{tree}`; the merge gate accepts that
+one extra root entry (`local-gate.ts`, unless the diff touches `package.json` or the
+lockfile), so match such a line by the gate's own check, not by string equality: the
+merge gate dry run `npx tsx automation/publish/merge.ts <n> --sha <head>` names the line it
+accepted and reports "the same tree plus an untracked node_modules symlink". Queue the full
+gates and run them one at a time, pinned (`implement-issue`, step 5). At most three tracks
+gate in one wave (lesson L74): four gating at once on 12 cores produced timeouts in
+component tests none of them touched. A track agent returns only after its gate has exited,
+and reports the ledger line; a gate left interrupted (no exit code) is no verdict, and the
+orchestrator runs the full gate itself on that head before the merge (lesson L77). Merge a
+wave one PR at a time: after each merge, the next PR is base-stale, so update its branch
+(`update-branch`, no hand edit); that pure base update carries its review records and its
+local gate line, and only CI runs again (lesson L76). That carry-over is about the diff,
+not its meaning: when a PR merged in between calls a function the next PR changes (or the
+reverse), a correctness reviewer reads that interaction on the updated head before the
+merge (lesson L79, #633 and #631). A waiter that polls `pgrep -f <pattern>` matches its own
+command line; bracket one character of the pattern (`verif[y]`) or wait on a PID.

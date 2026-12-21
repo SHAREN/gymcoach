@@ -24,7 +24,12 @@ commit on an existing docs branch.
 
 1. **CHANGELOG.md** - move shipped, user-facing changes into the right `Unreleased`
    group (Added / Changed / Fixed). One terse line per change, no marketing. Skip
-   internal-only churn unless it is itself the story (loop infra often is).
+   internal-only churn unless it is itself the story (loop infra often is). PRs record
+   their entry as a fragment in `changelog.d/` (lesson L47): fold the merged ones with
+   `npx tsx automation/changelog/assemble.ts` (it inserts each at the top of its section
+   and deletes the file), then edit the result. The write-up PR is then the only PR that
+   edits `CHANGELOG.md`; open PRs only add new files to `changelog.d/`, so neither side
+   conflicts.
 2. **docs/loops/** - when a *new loop or skill* shipped, add or update its numbered
    playbook entry so anyone can reproduce it. The playbook is the content; keep it
    honest (document what actually runs, including failure modes you hit).
@@ -60,8 +65,12 @@ commit on an existing docs branch.
 
 ## Procedure
 
-1. **Start clean** on `main` (`git switch main && git pull --ff-only`), branch
-   `docs/<slug>`.
+1. **Start clean in your own worktree:** `git fetch origin && git worktree add -b
+   docs/<slug> <scratch-path> origin/main` (or, preferred, branch from `origin/main` inside
+   your Agent isolation worktree); never switch the main checkout (lessons L15/L38). Without
+   isolation your shell returns to the main checkout between calls, so the git guard treats
+   a scratch worktree as another session's: prefix commands with `cd <scratch-path> &&`, and
+   expect rebase, `reset --soft` and path-wide restores to be refused there.
 2. **Gather** the merged work since the last write-up. Map each item to a CHANGELOG
    group and decide if it warrants a playbook/README change. **Verify each claim against
    the code or the merged diff** - never document a feature that is not actually there

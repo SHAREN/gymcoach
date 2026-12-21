@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { Sex, TrainingGoal, WeightUnit } from '@/lib/prisma-client';
+import {
+  DistanceUnitPreference,
+  EffortScale,
+  Sex,
+  TrainingGoal,
+  WeightUnit,
+} from '@/lib/prisma-client';
 import { profileUpdateSchema, COACH_NOTE_MAX_LEN } from './profile';
 
 // Validation coverage for the self-service profile update schema (issue #199).
@@ -120,6 +126,16 @@ describe('profileUpdateSchema', () => {
     it('does not allow null for unit (optional but not nullable)', () => {
       expect(profileUpdateSchema.safeParse({ unit: null }).success).toBe(false);
     });
+
+    it('accepts a distance unit, null for automatic, and rejects junk (issue #582)', () => {
+      for (const v of Object.values(DistanceUnitPreference)) {
+        expect(profileUpdateSchema.safeParse({ distanceUnit: v }).success).toBe(true);
+      }
+      expect(profileUpdateSchema.safeParse({ distanceUnit: null }).success).toBe(true);
+      for (const bad of ['km', 'mi', 'MILES', 'AUTO', '', 1]) {
+        expect(profileUpdateSchema.safeParse({ distanceUnit: bad }).success).toBe(false);
+      }
+    });
   });
 
   describe('coachNote (#188: trimmed, bounded by COACH_NOTE_MAX_LEN)', () => {
@@ -176,5 +192,17 @@ describe('profileUpdateSchema', () => {
 
   it('exposes COACH_NOTE_MAX_LEN as the shared 500-char limit', () => {
     expect(COACH_NOTE_MAX_LEN).toBe(500);
+  });
+});
+
+describe('profileUpdateSchema effortScale (issue #390)', () => {
+  it('accepts both effort scales', () => {
+    expect(profileUpdateSchema.parse({ effortScale: EffortScale.RPE }).effortScale).toBe('RPE');
+    expect(profileUpdateSchema.parse({ effortScale: EffortScale.RIR }).effortScale).toBe('RIR');
+  });
+
+  it('rejects an unknown scale and null (the column is not nullable)', () => {
+    for (const bad of ['rpe', 'BORG', 8, null])
+      expect(profileUpdateSchema.safeParse({ effortScale: bad }).success).toBe(false);
   });
 });

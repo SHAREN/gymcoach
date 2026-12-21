@@ -36,6 +36,7 @@ import { BodyweightCard } from '@/components/progress/bodyweight-card';
 import { MeasurementsCard } from '@/components/progress/measurements-card';
 import { PhotosCard } from '@/components/progress/photos-card';
 import { ConditioningCard } from '@/components/progress/conditioning-card';
+import { cardioDistanceUnit } from '@/lib/cardio';
 import { RecordsCard } from '@/components/progress/records-card';
 
 interface SearchParams {
@@ -81,7 +82,14 @@ export default async function ProgressPage(
     }),
     db.user.findUnique({
       where: { id: auth.userId },
-      select: { bodyweight: true, unit: true, weeklyFrequency: true, deloadUntil: true },
+      select: {
+        bodyweight: true,
+        bodyweightGoalKg: true,
+        unit: true,
+        distanceUnit: true,
+        weeklyFrequency: true,
+        deloadUntil: true,
+      },
     }),
   ]);
   const bodyweight = user?.bodyweight ?? null;
@@ -472,6 +480,7 @@ export default async function ProgressPage(
             measuredAt: e.measuredAt.toISOString(),
           }))}
           unit={unit}
+          goalKg={user?.bodyweightGoalKg ?? null}
         />
 
         <MeasurementsCard
@@ -501,6 +510,7 @@ export default async function ProgressPage(
               distanceKm: w.distanceKm,
               sessions: w.sessions,
             }))}
+            distanceUnit={cardioDistanceUnit(user)}
           />
         )}
 
